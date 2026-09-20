@@ -845,10 +845,27 @@ struct CategoryAssetCardView: View {
     
     var body: some View {
         VStack(spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(asset.name)
-                        .font(.headline)
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(asset.name)
+                            .font(.headline)
+                        
+                        let status = PortfolioMetrics.recencyStatus(for: asset)
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(status.color)
+                                .frame(width: 5, height: 5)
+                            Text(status.title)
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(status.color)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(status.color.opacity(0.12))
+                        .clipShape(Capsule())
+                    }
+                    
                     if !asset.institutionName.isEmpty {
                         Text(asset.institutionName)
                             .font(.caption2)

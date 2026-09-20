@@ -497,10 +497,19 @@ enum PortfolioMetrics {
     enum InvestmentRecencyStatus: String, CaseIterable, Identifiable {
         case active = "Active (<= 30d)"
         case moderate = "Moderate (30-90d)"
-        case dormant = "Dormant (> 90d)"
+        case dormant = "Stale (> 90d)"
         case never = "Never Invested"
         
         var id: String { rawValue }
+        
+        var title: String {
+            switch self {
+            case .active: return "Active"
+            case .moderate: return "Moderate"
+            case .dormant: return "Stale"
+            case .never: return "Never"
+            }
+        }
         
         var shortLabel: String {
             switch self {
