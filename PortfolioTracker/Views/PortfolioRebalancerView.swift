@@ -15,6 +15,7 @@ struct PortfolioRebalancerView: View {
     @Query(sort: \Currency.code) private var currencies: [Currency]
     
     @State private var showTargetAllocationSheet = false
+    @State private var showSubCategoryAllocationSheet = false
     
     // MARK: - Computations
     
@@ -150,15 +151,26 @@ struct PortfolioRebalancerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showTargetAllocationSheet = true
-                } label: {
-                    Label("Edit Targets", systemImage: "slider.horizontal.3")
+                HStack(spacing: 12) {
+                    Button {
+                        showSubCategoryAllocationSheet = true
+                    } label: {
+                        Label("Subcategory Drift", systemImage: "chart.pie.fill")
+                    }
+                    
+                    Button {
+                        showTargetAllocationSheet = true
+                    } label: {
+                        Label("Edit Targets", systemImage: "slider.horizontal.3")
+                    }
                 }
             }
         }
         .sheet(isPresented: $showTargetAllocationSheet) {
             TargetAllocationConfigSheet()
+        }
+        .sheet(isPresented: $showSubCategoryAllocationSheet) {
+            SubCategoryAllocationSheet()
         }
     }
     

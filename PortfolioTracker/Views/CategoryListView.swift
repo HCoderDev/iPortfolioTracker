@@ -13,6 +13,7 @@ struct CategoryListView: View {
     
     @State private var showAddSheet = false
     @State private var showTargetAllocationSheet = false
+    @State private var showSubCategoryAllocationSheet = false
     @State private var categoryToEdit: Category?
     @State private var searchText = ""
     
@@ -56,6 +57,12 @@ struct CategoryListView: View {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 16) {
                     Button {
+                        showSubCategoryAllocationSheet = true
+                    } label: {
+                        Image(systemName: "chart.pie.fill")
+                    }
+                    
+                    Button {
                         showTargetAllocationSheet = true
                     } label: {
                         Image(systemName: "slider.horizontal.3")
@@ -76,6 +83,9 @@ struct CategoryListView: View {
         }
         .sheet(isPresented: $showTargetAllocationSheet) {
             TargetAllocationConfigSheet()
+        }
+        .sheet(isPresented: $showSubCategoryAllocationSheet) {
+            SubCategoryAllocationSheet()
         }
         .sheet(item: $categoryToEdit) { category in
             CategoryFormSheet(category: category, currencies: currencies)

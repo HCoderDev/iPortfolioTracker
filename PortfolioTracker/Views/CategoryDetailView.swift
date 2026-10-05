@@ -17,6 +17,7 @@ struct CategoryDetailView: View {
     @State private var showSoldOff = false
     @State private var searchText = ""
     @State private var showManageSubCategories = false
+    @State private var showAllocationSheet = false
     @State private var showAddAssetSheet = false
     @State private var assetToEdit: Asset?
     @State private var showImportSheet = false
@@ -547,6 +548,12 @@ struct CategoryDetailView: View {
                     }
 
                     Button {
+                        showAllocationSheet = true
+                    } label: {
+                        Image(systemName: "chart.pie.fill")
+                    }
+
+                    Button {
                         showAddAssetSheet = true
                     } label: {
                         Image(systemName: "plus.circle.fill")
@@ -577,6 +584,9 @@ struct CategoryDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This will remove the category and its assets.")
+        }
+        .sheet(isPresented: $showAllocationSheet) {
+            SubCategoryAllocationSheet(initialCategory: category)
         }
         .sheet(isPresented: $showManageSubCategories) {
             ManageSubCategoriesView(category: category)

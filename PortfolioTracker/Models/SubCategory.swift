@@ -10,12 +10,19 @@ import SwiftData
 final class SubCategory {
     var name: String
     var category: Category?
+    var targetAllocationRaw: Double? = 0.0
     
     @Relationship(deleteRule: .nullify, inverse: \Asset.subCategory)
     var assets: [Asset] = []
     
-    init(name: String, category: Category? = nil) {
+    var targetAllocationPercent: Double {
+        get { targetAllocationRaw ?? 0.0 }
+        set { targetAllocationRaw = newValue }
+    }
+    
+    init(name: String, category: Category? = nil, targetAllocation: Double? = 0.0) {
         self.name = name
         self.category = category
+        self.targetAllocationRaw = targetAllocation
     }
 }

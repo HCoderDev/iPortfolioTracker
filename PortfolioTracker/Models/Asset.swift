@@ -91,6 +91,12 @@ final class Asset {
     var premiumTermYearsRaw: Int? = nil
     var policyNumberRaw: String? = nil
     var institutionNameRaw: String? = nil
+    var targetAllocationRaw: Double? = 0.0
+    
+    var targetAllocationPercent: Double {
+        get { targetAllocationRaw ?? 0.0 }
+        set { targetAllocationRaw = newValue }
+    }
     
     var isCompleted: Bool {
         get { isCompletedRaw ?? false }

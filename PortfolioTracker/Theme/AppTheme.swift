@@ -141,6 +141,10 @@ extension Color {
 
 // MARK: - Formatting Helpers
 extension Double {
+    var formatted0: String {
+        String(format: "%.0f", self)
+    }
+    
     var formatted1: String {
         String(format: "%.1f", self)
     }

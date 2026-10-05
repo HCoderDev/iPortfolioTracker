@@ -15,6 +15,9 @@ struct AllAssetsView: View {
     @State private var showImportWizard = false
     @State private var selectedViewTab: Int = 0 // 0 = Assets Table, 1 = Investment Recency Matrix
     
+    @State private var showCopiedToast: Bool = false
+    @State private var showPromptPreviewSheet: Bool = false
+    
     struct AssetSummaryRow: Identifiable {
         let id: PersistentIdentifier
         let asset: Asset
@@ -145,7 +148,7 @@ struct AllAssetsView: View {
                 
                 // View Selector (Table vs Recency Matrix)
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack {
+                    HStack(spacing: 8) {
                         Picker("View Mode", selection: $selectedViewTab) {
                             Text("Financial Summary").tag(0)
                             Text("Investment Recency Matrix").tag(1)
@@ -154,10 +157,38 @@ struct AllAssetsView: View {
                         
                         Spacer()
                         
+                        // Copy for LLM Button with options Menu
+                        Menu {
+                            Button {
+                                copyLLMPromptToClipboard()
+                            } label: {
+                                Label("Copy Prompt to Clipboard", systemImage: "doc.on.doc")
+                            }
+                            
+                            Button {
+                                showPromptPreviewSheet = true
+                            } label: {
+                                Label("Preview & Share Prompt", systemImage: "eye")
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "doc.on.doc.fill")
+                                Text("Copy for LLM")
+                            }
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(AppTheme.accent.opacity(0.12))
+                            .foregroundStyle(AppTheme.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        } primaryAction: {
+                            copyLLMPromptToClipboard()
+                        }
+                        
                         Button {
                             showImportWizard = true
                         } label: {
-                            Label("Import Data", systemImage: "square.and.arrow.down")
+                            Label("Import", systemImage: "square.and.arrow.down")
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         .buttonStyle(.borderedProminent)
@@ -182,9 +213,182 @@ struct AllAssetsView: View {
             .padding(20)
         }
         .navigationTitle("All Assets")
+        .overlay(alignment: .top) {
+            if showCopiedToast {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("Copied All Assets Prompt to Clipboard!")
+                        .font(.system(size: 13, weight: .bold))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color(.systemBackground))
+                .clipShape(Capsule())
+                .shadow(color: .black.opacity(0.2), radius: 10, x: 0, y: 5)
+                .padding(.top, 10)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
         .sheet(isPresented: $showImportWizard) {
             FileImportWizardView()
         }
+        .sheet(isPresented: $showPromptPreviewSheet) {
+            LLMPromptPreviewSheet(promptText: generateLLMPromptText())
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("TriggerCopyLLMPrompt"))) { _ in
+            copyLLMPromptToClipboard()
+        }
+    }
+    
+    private func copyLLMPromptToClipboard() {
+        let promptText = generateLLMPromptText()
+        UIPasteboard.general.string = promptText
+        withAnimation {
+            showCopiedToast = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            withAnimation {
+                showCopiedToast = false
+            }
+        }
+    }
+    
+    private func generateLLMPromptText() -> String {
+        let data = consolidatedData
+        let totalGL = data.totalValueINR - data.totalInvestedINR
+        let totalGLPercent = data.totalInvestedINR > 0 ? (totalGL / data.totalInvestedINR) * 100.0 : 0.0
+        
+        let totalActiveAssetsCount = data.groups.reduce(0) { $0 + $1.assetRows.count }
+        let totalCategoriesCount = data.groups.count
+        
+        let dateFormatter = DateFormatter()
+        dateFormatter.dateStyle = .medium
+        dateFormatter.timeStyle = .short
+        let dateStr = dateFormatter.string(from: Date())
+        
+        var prompt = """
+        # All Portfolio Assets & Holdings Analysis Request
+        
+        **Export Timestamp**: \(dateStr)
+        **Total Portfolio Value (Net Worth)**: ₹\(data.totalValueINR.formattedComma)
+        **Total Capital Invested (Given)**: ₹\(data.totalInvestedINR.formattedComma)
+        **Overall Unrealized Gain / Loss**: \(totalGL >= 0 ? "+" : "")₹\(totalGL.formattedComma) (\(totalGLPercent >= 0 ? "+" : "")\(totalGLPercent.formatted2)%)
+        **Active Portfolio Holdings**: \(totalActiveAssetsCount) asset(s) across \(totalCategoriesCount) category/categories
+        
+        ---
+        
+        ## 📊 1. Portfolio Breakdown by Category
+        
+        """
+        
+        for group in data.groups {
+            let catGL = group.totalCurrentValueINR - group.totalInvestedINR
+            let catGLPct = group.totalInvestedINR > 0 ? (catGL / group.totalInvestedINR) * 100.0 : 0.0
+            prompt += """
+            ### Category: \(group.category.name)
+            - **Current Value**: ₹\(group.totalCurrentValueINR.formattedComma) (\(group.percentOfOverall.formatted2)% of Portfolio)
+            - **Invested Capital (Given)**: ₹\(group.totalInvestedINR.formattedComma)
+            - **Unrealized Gain / Loss**: \(catGL >= 0 ? "+" : "")₹\(catGL.formattedComma) (\(catGLPct >= 0 ? "+" : "")\(catGLPct.formatted2)%)
+            - **Active Assets**: \(group.assetRows.count) asset(s)
+            
+            """
+        }
+        
+        prompt += """
+        ---
+        
+        ## 📈 2. Detailed Asset-by-Asset Holdings
+        
+        """
+        
+        for group in data.groups {
+            prompt += "### Category: \(group.category.name)\n\n"
+            
+            for (index, row) in group.assetRows.enumerated() {
+                let asset = row.asset
+                let assetGL = row.currentValueINR - row.investedINR
+                let assetGLPct = row.investedINR > 0 ? (assetGL / row.investedINR) * 100.0 : 0.0
+                let units = PortfolioMetrics.totalUnits(for: asset)
+                let recencyStatus = PortfolioMetrics.recencyStatus(for: asset)
+                let recencyText = PortfolioMetrics.lastInvestedFormattedText(for: asset)
+                
+                prompt += "\(index + 1). **\(asset.name)**"
+                if !asset.ticker.isEmpty {
+                    prompt += " (\(asset.ticker))"
+                }
+                prompt += "\n"
+                
+                prompt += "   - **Holding Type**: \(asset.holdingType.displayName)\n"
+                if let subCat = asset.subCategory?.name, !subCat.isEmpty {
+                    prompt += "   - **Sub-Category**: \(subCat)\n"
+                }
+                prompt += "   - **Invested Amount (Capital Given)**: ₹\(row.investedINR.formattedComma)\n"
+                prompt += "   - **Current Market Value**: ₹\(row.currentValueINR.formattedComma)\n"
+                prompt += "   - **Unrealized Profit / Loss**: \(assetGL >= 0 ? "+" : "")₹\(assetGL.formattedComma) (\(assetGLPct >= 0 ? "+" : "")\(assetGLPct.formatted2)%)\n"
+                prompt += "   - **Portfolio Net Worth Share**: \(row.percentOfOverall.formatted2)%\n"
+                
+                if !asset.holdingType.isNonUnitized {
+                    let avgBuyPrice = units > 0 ? (row.investedINR / units) : 0.0
+                    prompt += "   - **Units / Quantity**: \(units.formatted2) units\n"
+                    prompt += "   - **Current Unit Price / NAV**: ₹\(asset.currentPrice.formattedComma)\n"
+                    prompt += "   - **Average Buy Cost / Unit**: ₹\(avgBuyPrice.formattedComma)\n"
+                    
+                    let taxResult = FifoCalculator.calculateTax(asset: asset, currencies: currencies)
+                    let ltcgCount = taxResult.activeLots.filter { $0.taxCategory == .ltcg }.count
+                    let stcgCount = taxResult.activeLots.filter { $0.taxCategory == .stcg || $0.taxCategory == .slab }.count
+                    if ltcgCount > 0 || stcgCount > 0 {
+                        prompt += "   - **Tax Lots**: \(ltcgCount) LTCG lot(s), \(stcgCount) STCG lot(s)\n"
+                    }
+                } else {
+                    if asset.interestRate > 0 {
+                        prompt += "   - **Interest Rate**: \(asset.interestRate.formatted2)%\n"
+                    }
+                    if asset.principalAmount > 0 {
+                        prompt += "   - **Principal Amount**: ₹\(asset.principalAmount.formattedComma)\n"
+                    }
+                    if asset.premiumAmount > 0 {
+                        prompt += "   - **Annual Premium**: ₹\(asset.premiumAmount.formattedComma)/yr\n"
+                    }
+                    if !asset.institutionName.isEmpty {
+                        prompt += "   - **Institution**: \(asset.institutionName)\n"
+                    }
+                    if let matDate = asset.maturityDate {
+                        prompt += "   - **Maturity Date**: \(dateFormatter.string(from: matDate))\n"
+                    }
+                }
+                
+                prompt += "   - **Last Investment Recency**: \(recencyText) [Status: \(recencyStatus.rawValue)]\n"
+                prompt += "\n"
+            }
+        }
+        
+        let closedAssets = allAssets.filter { PortfolioMetrics.isSoldOff($0) }
+        if !closedAssets.isEmpty {
+            prompt += """
+            ---
+            
+            ## 🏁 3. Closed / Fully Exited Assets (\(closedAssets.count) Assets)
+            
+            """
+            for (index, asset) in closedAssets.enumerated() {
+                let catName = asset.category?.name ?? "General"
+                prompt += "\(index + 1). **\(asset.name)** (\(catName)) - Fully Exited / Completed\n"
+            }
+            prompt += "\n"
+        }
+        
+        prompt += """
+        ---
+        
+        ## 🤖 LLM Prompt Instructions & Guidance
+        Please analyze my portfolio holdings, capital deployed, allocation distribution, and investment recency detailed above:
+        1. Evaluate my overall asset allocation and concentration across categories and individual assets.
+        2. Identify any underperforming or dormant holdings (where last investment is dormant/idle) that may require topping up or re-allocation.
+        3. Provide tailored, actionable recommendations for portfolio rebalancing and risk mitigation.
+        """
+        
+        return prompt
     }
 }
 
@@ -578,3 +782,86 @@ struct CentralRecencyMatrixView: View {
         }
     }
 }
+
+// MARK: - LLM Prompt Preview Sheet
+struct LLMPromptPreviewSheet: View {
+    let promptText: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var showCopiedToast = false
+    @State private var showShareSheet = false
+    
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if showCopiedToast {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text("Copied Prompt to Clipboard!")
+                            .font(.system(size: 13, weight: .bold))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Color(.systemBackground))
+                    .clipShape(Capsule())
+                    .shadow(color: .black.opacity(0.15), radius: 8, x: 0, y: 4)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                
+                ScrollView {
+                    Text(promptText)
+                        .font(.system(.caption, design: .monospaced))
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(Color(.secondarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .padding(16)
+            }
+            .navigationTitle("LLM Assets Prompt")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+                
+                ToolbarItem(placement: .primaryAction) {
+                    HStack(spacing: 12) {
+                        Button {
+                            showShareSheet = true
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        
+                        Button {
+                            UIPasteboard.general.string = promptText
+                            withAnimation {
+                                showCopiedToast = true
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                withAnimation {
+                                    showCopiedToast = false
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "doc.on.doc.fill")
+                                Text("Copy Prompt")
+                            }
+                            .font(.system(size: 13, weight: .bold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(AppTheme.accent)
+                    }
+                }
+            }
+            .sheet(isPresented: $showShareSheet) {
+                ShareSheet(items: [promptText])
+            }
+        }
+    }
+}
+

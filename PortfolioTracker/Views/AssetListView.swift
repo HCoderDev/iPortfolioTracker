@@ -111,8 +111,12 @@ struct AssetListView: View {
                     }
                     .disabled(categories.isEmpty)
                 } else {
-                    Spacer()
-                        .frame(width: 24)
+                    Button {
+                        NotificationCenter.default.post(name: Notification.Name("TriggerCopyLLMPrompt"), object: nil)
+                    } label: {
+                        Image(systemName: "doc.on.doc.fill")
+                            .font(.subheadline)
+                    }
                 }
             }
         }
