@@ -36,6 +36,11 @@ struct MarketAssetDetailView: View {
     @State private var showAddReminderSheet = false
     @State private var reminderToEdit: AssetReminder?
     
+    // CMP Auto Updater Triggers
+    @State private var showFetchCmpSheet = false
+    @State private var showMissingCmpConfigAlert = false
+    @State private var missingCmpConfigMessage = ""
+    
     // Navigation Tab
     @State private var selectedTab: MarketTab = .overview
     
@@ -342,6 +347,14 @@ struct MarketAssetDetailView: View {
         } message: {
             Text("Enter current price in \(categoryCurrencyCode) for \(asset.name)")
         }
+        .sheet(isPresented: $showFetchCmpSheet) {
+            IndividualCmpFetchSheet(asset: asset)
+        }
+        .alert("CMP Auto Update", isPresented: $showMissingCmpConfigAlert) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(missingCmpConfigMessage)
+        }
     }
     
     // MARK: - Subviews
@@ -453,10 +466,7 @@ struct MarketAssetDetailView: View {
             
             // Secondary Quick Stats
             HStack(spacing: 12) {
-                Button(action: {
-                    priceInput = String(asset.currentPrice)
-                    showUpdatePriceAlert = true
-                }) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Current Price")
@@ -468,13 +478,35 @@ struct MarketAssetDetailView: View {
                                 .foregroundStyle(.primary)
                         }
                         Spacer()
-                        Image(systemName: "pencil.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(AppTheme.accent)
+                        Button {
+                            priceInput = String(asset.currentPrice)
+                            showUpdatePriceAlert = true
+                        } label: {
+                            Image(systemName: "pencil.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(AppTheme.accent)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .padding()
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Color(.tertiarySystemBackground)))
+                    
+                    Button {
+                        handleFetchCmpTapped()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                            Text("Fetch Latest CMP")
+                        }
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(AppTheme.accent.opacity(0.12))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
+                .padding()
+                .background(RoundedRectangle(cornerRadius: 12).fill(Color(.tertiarySystemBackground)))
                 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -1358,8 +1390,8 @@ struct MarketAssetDetailView: View {
         let holdingDays = Calendar.current.dateComponents([.day], from: tx.date, to: Date()).day ?? 0
         
         let holdingDurationText: String = FifoCalculator.formattedHoldingDuration(days: holdingDays)
-        let taxBadge = PortfolioMetrics.taxBadgeInfo(for: tx, asset: asset)
         let isSoldOut = (tx.type == .buy && fifoDetail?.buyStatus == .fullySold)
+        let taxBadge = PortfolioMetrics.taxBadgeInfo(for: tx, asset: asset, fifoDetail: fifoDetail)
         let isExpanded = expandedTxIDs.contains(tx.persistentModelID)
         
         VStack(alignment: .leading, spacing: 6) {
@@ -1412,23 +1444,46 @@ struct MarketAssetDetailView: View {
                                     .clipShape(Capsule())
                             } else if tx.type == .sell {
                                 let isGain = (fifo.realizedGLForSellTxINR ?? 0.0) >= 0
-                                Text("REALIZED SALE")
+                                Text(tx.isCapitalReinvested ? "REBALANCED" : "REALIZED SALE")
                                     .font(.system(size: 8, weight: .bold))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
-                                    .background((isGain ? AppTheme.gain : AppTheme.loss).opacity(0.15))
-                                    .foregroundStyle(isGain ? AppTheme.gain : AppTheme.loss)
+                                    .background(tx.isCapitalReinvested ? Color.purple.opacity(0.15) : (isGain ? AppTheme.gain : AppTheme.loss).opacity(0.15))
+                                    .foregroundStyle(tx.isCapitalReinvested ? Color.purple : (isGain ? AppTheme.gain : AppTheme.loss))
                                     .clipShape(Capsule())
                             }
                         }
                         
+                        if (tx.type == .sell || tx.isSellOrWithdrawal) && tx.isReinvested == nil {
+                            Button("Reinvest?") {
+                                tx.isReinvested = true
+                            }
+                            .font(.system(size: 8, weight: .bold))
+                            .buttonStyle(.borderedProminent)
+                            .tint(.purple)
+                            .controlSize(.mini)
+                        }
+                        
                         if let badge = taxBadge {
+                            let badgeBg: Color = {
+                                if badge.label.contains("/") {
+                                    return Color.purple.opacity(0.15)
+                                }
+                                return badge.isLTCG ? AppTheme.gain.opacity(0.15) : Color.orange.opacity(0.15)
+                            }()
+                            let badgeFg: Color = {
+                                if badge.label.contains("/") {
+                                    return Color.purple
+                                }
+                                return badge.isLTCG ? AppTheme.gain : Color.orange
+                            }()
+                            
                             Text(badge.fullLabel)
                                 .font(.system(size: 8, weight: .bold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(badge.isLTCG ? AppTheme.gain.opacity(0.15) : Color.orange.opacity(0.15))
-                                .foregroundStyle(badge.isLTCG ? AppTheme.gain : Color.orange)
+                                .background(badgeBg)
+                                .foregroundStyle(badgeFg)
                                 .clipShape(Capsule())
                         }
                     }
@@ -1445,6 +1500,10 @@ struct MarketAssetDetailView: View {
                                     .foregroundStyle(.secondary)
                             } else if let fifo = fifoDetail, let sText = fifo.soldHoldingDurationText {
                                 Text("• \(sText)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            } else if isSoldOut, let badge = taxBadge {
+                                Text("• Held \(FifoCalculator.formattedHoldingDuration(days: badge.daysHeld)) before sale")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             } else {
@@ -1616,6 +1675,13 @@ struct MarketAssetDetailView: View {
             } label: {
                 Label("Edit Transaction", systemImage: "pencil")
             }
+            if tx.type == .sell || tx.isSellOrWithdrawal {
+                Button {
+                    tx.isCapitalReinvested.toggle()
+                } label: {
+                    Label(tx.isCapitalReinvested ? "Mark as Cashed Out" : "Mark as Rebalanced", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
             Button(role: .destructive) {
                 modelContext.delete(tx)
             } label: {
@@ -1642,5 +1708,28 @@ struct MarketAssetDetailView: View {
         formatter.numberStyle = .decimal
         formatter.maximumFractionDigits = 2
         return formatter.string(from: NSNumber(value: num)) ?? String(format: "%.2f", num)
+    }
+    
+    private func handleFetchCmpTapped() {
+        guard let category = asset.category else {
+            missingCmpConfigMessage = "Asset has no assigned Category."
+            showMissingCmpConfigAlert = true
+            return
+        }
+        
+        if !category.cmpConfig.isEnabled {
+            missingCmpConfigMessage = "CMP Auto Update is not enabled for Category '\(category.name)'. Please configure it from the Category details page."
+            showMissingCmpConfigAlert = true
+            return
+        }
+        
+        let symbol = asset.externalCmpSymbol.isEmpty ? asset.ticker : asset.externalCmpSymbol
+        if symbol.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            missingCmpConfigMessage = "Asset '\(asset.name)' has no External CMP Symbol configured. Please edit the asset to set its symbol (e.g. RELIANCE.NS, NVDA, 122639)."
+            showMissingCmpConfigAlert = true
+            return
+        }
+        
+        showFetchCmpSheet = true
     }
 }

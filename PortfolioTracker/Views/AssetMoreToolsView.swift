@@ -328,6 +328,38 @@ struct AssetMoreToolsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
                 .buttonStyle(.plain)
+                
+                // Card 9: CMP Auto Updater Diagnostics & Tests
+                NavigationLink(destination: CmpDiagnosticsView()) {
+                    HStack(spacing: 16) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.title2)
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(AppTheme.gain)
+                            .clipShape(Circle())
+                        
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("CMP Auto Updater Diagnostics")
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Text("Run automated test suite for Yahoo Finance, MFAPI, JSON paths, SSRF security & bulk updates")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.leading)
+                        }
+                        
+                        Spacer()
+                        
+                        Image(systemName: "chevron.right")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(16)
+                    .background(Color(.systemGray6))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
 
             }
             .padding()

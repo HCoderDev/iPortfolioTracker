@@ -25,6 +25,9 @@ struct CategoryDetailView: View {
     @State private var showUpdateDatePicker = false
     @State private var customDateInput = Date()
     @State private var selectedXirrMode: XirrMode = .lifetime
+    @State private var showBulkCmpSheet = false
+    @State private var showCmpConfigSheet = false
+    @State private var showConfigureCmpFirstAlert = false
     
     private var assetsBySubCategory: [(subCategory: SubCategory?, assets: [Asset])] {
         let active = filteredActiveAssets
@@ -237,6 +240,80 @@ struct CategoryDetailView: View {
                         .background(AppTheme.accent.opacity(0.12))
                         .foregroundStyle(AppTheme.accent)
                         .clipShape(Capsule())
+                    }
+                }
+                .padding(14)
+                .modifier(AppTheme.cardStyle())
+                
+                // CMP Auto Update Card
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(category.cmpConfig.isEnabled ? AppTheme.gain : .secondary)
+                        Text("CMP AUTO UPDATE")
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(1.2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if category.cmpConfig.isEnabled {
+                            Text(category.cmpConfig.providerName.isEmpty ? "ENABLED" : category.cmpConfig.providerName.uppercased())
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(AppTheme.gain.opacity(0.15))
+                                .foregroundStyle(AppTheme.gain)
+                                .clipShape(Capsule())
+                        } else {
+                            Text("NOT CONFIGURED")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.secondary.opacity(0.15))
+                                .foregroundStyle(.secondary)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    
+                    Text("Automatically retrieve and update latest market prices for all assets in '\(category.name)' using external market data APIs.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    
+                    HStack(spacing: 10) {
+                        Button {
+                            if category.cmpConfig.isEnabled {
+                                showBulkCmpSheet = true
+                            } else {
+                                showConfigureCmpFirstAlert = true
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                Text("Bulk CMP Auto Update")
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(category.cmpConfig.isEnabled ? AppTheme.accent : Color.gray.opacity(0.2))
+                            .foregroundStyle(category.cmpConfig.isEnabled ? .white : .secondary)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                        
+                        Button {
+                            showCmpConfigSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "slider.horizontal.3")
+                                Text("Configure API")
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Color(.tertiarySystemFill))
+                            .foregroundStyle(.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(14)
@@ -531,6 +608,24 @@ struct CategoryDetailView: View {
                 HStack(spacing: 8) {
                     Menu {
                         Button {
+                            if category.cmpConfig.isEnabled {
+                                showBulkCmpSheet = true
+                            } else {
+                                showConfigureCmpFirstAlert = true
+                            }
+                        } label: {
+                            Label("Bulk CMP Auto Update", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        
+                        Button {
+                            showCmpConfigSheet = true
+                        } label: {
+                            Label("CMP Provider Settings", systemImage: "slider.horizontal.3")
+                        }
+                        
+                        Divider()
+                        
+                        Button {
                             importMode = .transactions
                             showImportSheet = true
                         } label: {
@@ -635,6 +730,20 @@ struct CategoryDetailView: View {
                     }
                 }
             }
+        }
+        .sheet(isPresented: $showBulkCmpSheet) {
+            BulkCmpUpdateSheet(category: category)
+        }
+        .sheet(isPresented: $showCmpConfigSheet) {
+            CategoryCmpConfigSheet(category: category)
+        }
+        .alert("CMP Auto Update", isPresented: $showConfigureCmpFirstAlert) {
+            Button("Configure Now") {
+                showCmpConfigSheet = true
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("CMP Auto Update is not configured for '\(category.name)'. Please configure an API endpoint first.")
         }
     }
     
@@ -786,7 +895,9 @@ struct CategoryDetailView: View {
                     Text("Trade Activity")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
-                    Text("\(counts.buyCount) Buy · \(counts.sellCount) Sell · \(counts.dividendCount) Div")
+                    Text(counts.rebalancedSellCount > 0
+                         ? "\(counts.buyCount) Buy · \(counts.sellCount) Sell (\(counts.rebalancedSellCount) Rebal) · \(counts.dividendCount) Div"
+                         : "\(counts.buyCount) Buy · \(counts.sellCount) Sell · \(counts.dividendCount) Div")
                         .font(.subheadline)
                         .fontWeight(.bold)
                         .foregroundStyle(.white)
@@ -1058,7 +1169,7 @@ struct CategoryAssetCardView: View {
         
         let txCounts = PortfolioMetrics.transactionCounts(for: asset.transactions)
         HStack {
-            Text("Trades: \(txCounts.buyCount) Buy · \(txCounts.sellCount) Sell")
+            Text("Trades: \(txCounts.buyCount) Buy · \(txCounts.sellCount) Sell\(txCounts.rebalancedSellCount > 0 ? " (\(txCounts.rebalancedSellCount) Rebal)" : "")")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             Spacer()

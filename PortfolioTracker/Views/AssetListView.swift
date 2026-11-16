@@ -293,6 +293,7 @@ struct AssetFormSheet: View {
     
     @State private var name: String = ""
     @State private var ticker: String = ""
+    @State private var externalCmpSymbol: String = ""
     @State private var selectedCategory: Category?
     @State private var selectedSubCategory: SubCategory?
     @State private var selectedHoldingType: HoldingType = .investment
@@ -342,6 +343,15 @@ struct AssetFormSheet: View {
                         TextField("Ticker / Symbol (e.g. RELIANCE, AAPL)", text: $ticker)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.characters)
+                        
+                        VStack(alignment: .leading, spacing: 4) {
+                            TextField(cmpSymbolPlaceholder, text: $externalCmpSymbol)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.characters)
+                            Text("Used by Bulk CMP Auto Updater to fetch latest price from external API.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                         
                         if let category = selectedCategory {
                             Picker("Subcategory", selection: $selectedSubCategory) {
@@ -471,6 +481,7 @@ struct AssetFormSheet: View {
                 if let asset = asset {
                     name = asset.name
                     ticker = asset.ticker
+                    externalCmpSymbol = asset.externalCmpSymbol
                     selectedCategory = asset.category
                     selectedSubCategory = asset.subCategory
                     selectedHoldingType = asset.holdingType
@@ -496,6 +507,18 @@ struct AssetFormSheet: View {
         }
     }
     
+    private var cmpSymbolPlaceholder: String {
+        if let cat = selectedCategory {
+            if cat.cmpConfig.baseURL.contains("mfapi") {
+                return "External CMP Symbol (e.g. 122639)"
+            } else if cat.cmpConfig.baseURL.contains("yahoo") {
+                let isUs = cat.currencyCode == "USD" || cat.name.localizedCaseInsensitiveContains("US")
+                return isUs ? "External CMP Symbol (e.g. NVDA, MSFT, VOO)" : "External CMP Symbol (e.g. RELIANCE.NS, TCS.NS)"
+            }
+        }
+        return "External CMP Symbol / Identifier (Optional)"
+    }
+    
     private var namePlaceholder: String {
         switch selectedHoldingType {
         case .investment: return "Asset Name (e.g. Reliance, Apple Inc)"
@@ -514,6 +537,7 @@ struct AssetFormSheet: View {
         let targetAsset = asset ?? Asset(name: trimmedName, category: category, ticker: ticker)
         targetAsset.name = trimmedName
         targetAsset.ticker = ticker
+        targetAsset.externalCmpSymbol = externalCmpSymbol
         targetAsset.category = category
         targetAsset.holdingType = selectedHoldingType
         targetAsset.isCompleted = isCompleted

@@ -111,6 +111,26 @@ final class Asset {
         set { tickerRaw = newValue.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
     
+    // External CMP Auto Updater Symbol / Identifier (optional)
+    var externalCmpSymbolRaw: String? = ""
+    var externalCmpDateRaw: Date? = nil
+    var cmpLastRetrievedAtRaw: Date? = nil
+    
+    var externalCmpSymbol: String {
+        get { externalCmpSymbolRaw ?? "" }
+        set { externalCmpSymbolRaw = newValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+    
+    var externalCmpDate: Date? {
+        get { externalCmpDateRaw }
+        set { externalCmpDateRaw = newValue }
+    }
+    
+    var cmpLastRetrievedAt: Date? {
+        get { cmpLastRetrievedAtRaw }
+        set { cmpLastRetrievedAtRaw = newValue }
+    }
+    
     // Alternate statement names / aliases for automatic import matching
     var aliasesRaw: String? = ""
     

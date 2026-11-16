@@ -201,6 +201,7 @@ struct CategoryFormSheet: View {
     @State private var selectedPassiveTypes: Set<String> = []
     @State private var hasUpdatedDate: Bool = false
     @State private var lastUpdatedDate: Date = Date()
+    @State private var showCmpConfigSheet: Bool = false
     
     private var defaultCurrency: Currency? {
         currencies.first(where: { $0.isDefault }) ?? currencies.first
@@ -294,6 +295,25 @@ struct CategoryFormSheet: View {
                     }
                 }
                 
+                if let cat = category {
+                    Section("CMP Auto Update") {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("External Market Provider")
+                                    .font(.subheadline)
+                                Text(cat.cmpConfig.isEnabled ? (cat.cmpConfig.providerName.isEmpty ? "Enabled" : cat.cmpConfig.providerName) : "Not Configured")
+                                    .font(.caption)
+                                    .foregroundStyle(cat.cmpConfig.isEnabled ? AppTheme.gain : .secondary)
+                            }
+                            Spacer()
+                            Button("Configure...") {
+                                showCmpConfigSheet = true
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
+                }
+                
                 if category != nil {
                     Section {
                         Button("Delete Category", role: .destructive) {
@@ -304,6 +324,11 @@ struct CategoryFormSheet: View {
             }
             .navigationTitle(category == nil ? "Add Category" : "Edit Category")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showCmpConfigSheet) {
+                if let cat = category {
+                    CategoryCmpConfigSheet(category: cat)
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }

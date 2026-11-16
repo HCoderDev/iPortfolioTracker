@@ -847,9 +847,28 @@ struct ContractAssetDetailView: View {
                 .background(Circle().fill(rowColor(tx.config.cashDirection).opacity(0.12)))
             
             VStack(alignment: .leading, spacing: 2) {
-                Text(tx.config.displayName)
-                    .font(.body)
-                    .fontWeight(.medium)
+                HStack(spacing: 6) {
+                    Text(tx.config.displayName)
+                        .font(.body)
+                        .fontWeight(.medium)
+                    if tx.isSellOrWithdrawal && tx.isCapitalReinvested {
+                        Text("Rebalanced")
+                            .font(.system(size: 8, weight: .bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.purple.opacity(0.15))
+                            .foregroundStyle(Color.purple)
+                            .clipShape(Capsule())
+                    } else if tx.isSellOrWithdrawal && tx.isReinvested == nil {
+                        Button("Reinvest?") {
+                            tx.isReinvested = true
+                        }
+                        .font(.system(size: 8, weight: .bold))
+                        .buttonStyle(.borderedProminent)
+                        .tint(.purple)
+                        .controlSize(.mini)
+                    }
+                }
                 
                 HStack(spacing: 6) {
                     Text(tx.date.formatted(date: .abbreviated, time: .omitted))
@@ -870,11 +889,11 @@ struct ContractAssetDetailView: View {
                 Text("\(cashPrefix(tx.config.cashDirection))\(currencySymbol)\(formattedVal(displayAmount))")
                     .font(.callout)
                     .fontWeight(.semibold)
-                    .foregroundStyle(rowColor(tx.config.cashDirection))
+                    .foregroundStyle(tx.isCapitalReinvested ? Color.purple : rowColor(tx.config.cashDirection))
                 
-                Text(tx.config.cashDirection.displayName)
+                Text(tx.isSellOrWithdrawal && tx.isCapitalReinvested ? "Rebalanced" : tx.config.cashDirection.displayName)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(tx.isCapitalReinvested ? Color.purple : .secondary)
             }
         }
         .padding(.horizontal)
@@ -888,6 +907,13 @@ struct ContractAssetDetailView: View {
                 transactionToEdit = tx
             } label: {
                 Label("Edit Entry", systemImage: "pencil")
+            }
+            if tx.isSellOrWithdrawal {
+                Button {
+                    tx.isCapitalReinvested.toggle()
+                } label: {
+                    Label(tx.isCapitalReinvested ? "Mark as Cashed Out" : "Mark as Rebalanced", systemImage: "arrow.triangle.2.circlepath")
+                }
             }
             Button(role: .destructive) {
                 modelContext.delete(tx)

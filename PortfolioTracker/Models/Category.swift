@@ -18,6 +18,56 @@ final class Category {
     var ltcgThresholdMonths: Int? = 12
     var passiveTransactionTypesRaw: String? = nil
     
+    // CMP Auto Update Configuration (optional for backward compatibility)
+    var cmpAutoUpdateEnabledRaw: Bool? = false
+    var cmpProviderNameRaw: String? = nil
+    var cmpBaseUrlRaw: String? = nil
+    var cmpHttpMethodRaw: String? = "GET"
+    var cmpHeadersJsonRaw: String? = nil
+    var cmpQueryParamsJsonRaw: String? = nil
+    var cmpSymbolPlaceholderRaw: String? = "{symbol}"
+    var cmpJsonPathRaw: String? = nil
+    var cmpDateJsonPathRaw: String? = nil
+    var cmpCurrencyJsonPathRaw: String? = nil
+    var cmpDateFormatRaw: String? = nil
+    var cmpTimeoutSecondsRaw: Int? = 15
+    var cmpRetryCountRaw: Int? = 1
+    
+    var cmpConfig: CategoryCmpConfig {
+        get {
+            CategoryCmpConfig(
+                isEnabled: cmpAutoUpdateEnabledRaw ?? false,
+                providerName: cmpProviderNameRaw ?? "",
+                baseURL: cmpBaseUrlRaw ?? "",
+                httpMethod: cmpHttpMethodRaw ?? "GET",
+                headersJSON: cmpHeadersJsonRaw ?? "{}",
+                queryParamsJSON: cmpQueryParamsJsonRaw ?? "{}",
+                symbolPlaceholder: cmpSymbolPlaceholderRaw ?? "{symbol}",
+                cmpJsonPath: cmpJsonPathRaw ?? "",
+                dateJsonPath: cmpDateJsonPathRaw ?? "",
+                currencyJsonPath: cmpCurrencyJsonPathRaw ?? "",
+                dateFormat: cmpDateFormatRaw ?? "",
+                timeoutSeconds: cmpTimeoutSecondsRaw ?? 15,
+                retryCount: cmpRetryCountRaw ?? 1
+            )
+        }
+        set {
+            cmpAutoUpdateEnabledRaw = newValue.isEnabled
+            cmpProviderNameRaw = newValue.providerName
+            cmpBaseUrlRaw = newValue.baseURL
+            cmpHttpMethodRaw = newValue.httpMethod
+            cmpHeadersJsonRaw = newValue.headersJSON
+            cmpQueryParamsJsonRaw = newValue.queryParamsJSON
+            cmpSymbolPlaceholderRaw = newValue.symbolPlaceholder
+            cmpJsonPathRaw = newValue.cmpJsonPath
+            cmpDateJsonPathRaw = newValue.dateJsonPath
+            cmpCurrencyJsonPathRaw = newValue.currencyJsonPath
+            cmpDateFormatRaw = newValue.dateFormat
+            cmpTimeoutSecondsRaw = newValue.timeoutSeconds
+            cmpRetryCountRaw = newValue.retryCount
+        }
+    }
+    
     func allowedPassiveTransactionTypes() -> [(id: String, name: String, icon: String)] {
         var holdingTypes: Set<HoldingType> = Set(assets.map { $0.holdingType })
         if holdingTypes.isEmpty {

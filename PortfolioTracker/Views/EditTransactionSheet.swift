@@ -21,6 +21,7 @@ struct EditTransactionSheet: View {
     @State private var selectedDate: Date = Date()
     @State private var selectedBroker: Broker?
     @State private var inrExchangeRate: String = ""
+    @State private var isReinvested: Bool = false
     @State private var showDeleteConfirmation = false
     
     private var asset: Asset? {
@@ -36,6 +37,14 @@ struct EditTransactionSheet: View {
     
     private var isUnitized: Bool {
         selectedConfig.isUnitBased
+    }
+    
+    private var isSellTransaction: Bool {
+        selectedConfig.rawType.uppercased().contains("SELL") ||
+        selectedConfig.rawType.uppercased().contains("WITHDRAWAL") ||
+        selectedConfig.rawType.uppercased().contains("MATURITY") ||
+        selectedConfig.cashDirection == .inflow ||
+        transaction.type == .sell
     }
     
     init(transaction: AssetTransaction) {
@@ -100,6 +109,30 @@ struct EditTransactionSheet: View {
                     }
                 }
                 
+                if isSellTransaction {
+                    Section("Capital Reinvestment & Rebalancing") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .foregroundStyle(isReinvested ? AppTheme.accent : .secondary)
+                                Text("Is this capital reinvested?")
+                                    .font(.subheadline)
+                                    .fontWeight(.semibold)
+                            }
+                            Text("If reinvested, this sale is treated as Rebalanced and excluded from new Buy Inflows.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            
+                            Picker("Capital Reinvestment", selection: $isReinvested) {
+                                Label("Reinvested (Rebalanced)", systemImage: "arrow.triangle.2.circlepath").tag(true)
+                                Label("Withdrawn (Cashed Out)", systemImage: "arrow.down.right.circle").tag(false)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+                
                 Section {
                     Button(role: .destructive) {
                         showDeleteConfirmation = true
@@ -147,6 +180,7 @@ struct EditTransactionSheet: View {
                 notesInput = transaction.notes ?? ""
                 selectedDate = transaction.date
                 selectedBroker = transaction.broker
+                isReinvested = transaction.isCapitalReinvested
                 if let rate = transaction.inrExchangeRate {
                     inrExchangeRate = String(rate)
                 } else if let rate = transaction.asset?.category?.lastInrExchangeRate {
@@ -171,6 +205,7 @@ struct EditTransactionSheet: View {
         transaction.date = selectedDate
         transaction.notes = notesInput.isEmpty ? nil : notesInput
         transaction.broker = selectedBroker
+        transaction.isReinvested = isSellTransaction ? isReinvested : nil
         
         let rateValue = Double(inrExchangeRate)
         transaction.inrExchangeRate = rateValue

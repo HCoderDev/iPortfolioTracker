@@ -17,6 +17,7 @@ struct PassiveIncomeView: View {
         case monthly = "Monthly"
         case yearly = "Yearly"
         case lifetime = "Lifetime"
+        case custom = "Custom"
         var id: String { self.rawValue }
     }
     
@@ -31,6 +32,8 @@ struct PassiveIncomeView: View {
     @State private var selectedPeriodType: PeriodType = .monthly
     @State private var selectedYear: Int = Calendar.current.component(.year, from: Date())
     @State private var selectedMonth: Int = Calendar.current.component(.month, from: Date())
+    @State private var customStartDate: Date = Calendar.current.date(byAdding: .month, value: -1, to: Date()) ?? Date()
+    @State private var customEndDate: Date = Date()
     @State private var selectedIncomeFilter: IncomeTypeFilter = .all
     @State private var displayInINR: Bool = true
     @State private var searchText: String = ""
@@ -233,6 +236,11 @@ struct PassiveIncomeView: View {
         
         let periodTx = baseIncomeTransactions.filter { tx in
             if selectedPeriodType == .lifetime { return true }
+            if selectedPeriodType == .custom {
+                let startOfDay = calendar.startOfDay(for: customStartDate)
+                let endOfDay = calendar.date(bySettingHour: 23, minute: 59, second: 59, of: customEndDate) ?? customEndDate
+                return tx.date >= startOfDay && tx.date <= endOfDay
+            }
             let year = calendar.component(.year, from: tx.date)
             if selectedPeriodType == .yearly {
                 return year == selectedYear
@@ -537,40 +545,48 @@ struct PassiveIncomeView: View {
                     .pickerStyle(.segmented)
                     
                     // Period Controls & Filters Row
-                    HStack(spacing: 12) {
-                        if selectedPeriodType != .lifetime {
-                            // Year Menu
-                            Menu {
-                                Picker("Year", selection: $selectedYear) {
-                                    ForEach(availableYears, id: \.self) { year in
-                                        Text(String(year)).tag(year)
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text("Year: \(String(selectedYear))")
-                                        .font(.system(size: 12, weight: .bold))
-                                    Image(systemName: "chevron.down")
-                                        .font(.caption2)
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(AppTheme.accent)
-                                .clipShape(Capsule())
+                    if selectedPeriodType == .custom {
+                        HStack(spacing: 12) {
+                            HStack(spacing: 6) {
+                                Text("From:")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                                DatePicker("", selection: $customStartDate, displayedComponents: .date)
+                                    .labelsHidden()
                             }
                             
-                            // Month Menu
-                            if selectedPeriodType == .monthly {
+                            HStack(spacing: 6) {
+                                Text("To:")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                                DatePicker("", selection: $customEndDate, displayedComponents: .date)
+                                    .labelsHidden()
+                            }
+                            
+                            Spacer()
+                            
+                            // Income Category Filter Menu
+                            Picker("Filter Type", selection: $selectedIncomeFilter) {
+                                ForEach(IncomeTypeFilter.allCases) { filter in
+                                    Text(filter.rawValue).tag(filter)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .font(.system(size: 12, weight: .medium))
+                        }
+                    } else {
+                        HStack(spacing: 12) {
+                            if selectedPeriodType != .lifetime {
+                                // Year Menu
                                 Menu {
-                                    Picker("Month", selection: $selectedMonth) {
-                                        ForEach(months, id: \.self) { month in
-                                            Text(monthName(for: month)).tag(month)
+                                    Picker("Year", selection: $selectedYear) {
+                                        ForEach(availableYears, id: \.self) { year in
+                                            Text(String(year)).tag(year)
                                         }
                                     }
                                 } label: {
                                     HStack(spacing: 4) {
-                                        Text(monthName(for: selectedMonth))
+                                        Text("Year: \(String(selectedYear))")
                                             .font(.system(size: 12, weight: .bold))
                                         Image(systemName: "chevron.down")
                                             .font(.caption2)
@@ -578,22 +594,45 @@ struct PassiveIncomeView: View {
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(AppTheme.accentSecondary)
+                                    .background(AppTheme.accent)
                                     .clipShape(Capsule())
                                 }
+                                
+                                // Month Menu
+                                if selectedPeriodType == .monthly {
+                                    Menu {
+                                        Picker("Month", selection: $selectedMonth) {
+                                            ForEach(months, id: \.self) { month in
+                                                Text(monthName(for: month)).tag(month)
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text(monthName(for: selectedMonth))
+                                                .font(.system(size: 12, weight: .bold))
+                                            Image(systemName: "chevron.down")
+                                                .font(.caption2)
+                                        }
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(AppTheme.accentSecondary)
+                                        .clipShape(Capsule())
+                                    }
+                                }
                             }
-                        }
-                        
-                        Spacer()
-                        
-                        // Income Category Filter Menu
-                        Picker("Filter Type", selection: $selectedIncomeFilter) {
-                            ForEach(IncomeTypeFilter.allCases) { filter in
-                                Text(filter.rawValue).tag(filter)
+                            
+                            Spacer()
+                            
+                            // Income Category Filter Menu
+                            Picker("Filter Type", selection: $selectedIncomeFilter) {
+                                ForEach(IncomeTypeFilter.allCases) { filter in
+                                    Text(filter.rawValue).tag(filter)
+                                }
                             }
+                            .pickerStyle(.menu)
+                            .font(.system(size: 12, weight: .medium))
                         }
-                        .pickerStyle(.menu)
-                        .font(.system(size: 12, weight: .medium))
                     }
                     
                     // Search Bar
@@ -645,7 +684,11 @@ struct PassiveIncomeView: View {
                             
                             Text(selectedPeriodType == .monthly
                                  ? "\(monthName(for: selectedMonth)) \(selectedYear)"
-                                 : (selectedPeriodType == .yearly ? "Calendar Year \(selectedYear)" : "Lifetime (\(startingYear) - \(currentYear))"))
+                                 : (selectedPeriodType == .yearly
+                                    ? "Calendar Year \(selectedYear)"
+                                    : (selectedPeriodType == .lifetime
+                                       ? "Lifetime (\(startingYear) - \(currentYear))"
+                                       : "\(customStartDate.formatted(date: .abbreviated, time: .omitted)) - \(customEndDate.formatted(date: .abbreviated, time: .omitted))")))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -667,7 +710,20 @@ struct PassiveIncomeView: View {
                                 .font(.system(size: 18, weight: .bold, design: .rounded))
                                 .foregroundStyle(.primary)
                             
-                            let monthlyAvg = selectedPeriodType == .monthly ? data.totalIncome : (selectedPeriodType == .yearly ? (data.totalIncome / 12.0) : (data.totalIncome / max(1.0, Double(currentYear - startingYear + 1) * 12.0)))
+                            let monthlyAvg: Double = {
+                                switch selectedPeriodType {
+                                case .monthly:
+                                    return data.totalIncome
+                                case .yearly:
+                                    return data.totalIncome / 12.0
+                                case .lifetime:
+                                    return data.totalIncome / max(1.0, Double(currentYear - startingYear + 1) * 12.0)
+                                case .custom:
+                                    let days = max(1, Calendar.current.dateComponents([.day], from: customStartDate, to: customEndDate).day ?? 1)
+                                    let months = max(1.0, Double(days) / 30.4375)
+                                    return data.totalIncome / months
+                                }
+                            }()
                             Text("Avg: \(currencyPrefix)\(monthlyAvg.formattedComma)/mo")
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(AppTheme.accent)
@@ -753,12 +809,14 @@ struct PassiveIncomeView: View {
                         lifetimeIncomeGridView(rows: lifetimeRows)
                     }
                 } else {
-                    // Monthly Breakdown
+                    // Monthly / Custom Breakdown
                     if data.categories.isEmpty {
                         ContentUnavailableView(
-                            "No Income in \(monthName(for: selectedMonth))",
+                            selectedPeriodType == .custom ? "No Income in Selected Range" : "No Income in \(monthName(for: selectedMonth))",
                             systemImage: "banknote",
-                            description: Text("No dividend or interest payments were logged for \(monthName(for: selectedMonth)) \(selectedYear).")
+                            description: Text(selectedPeriodType == .custom
+                                ? "No dividend or interest payments were logged between \(customStartDate.formatted(date: .abbreviated, time: .omitted)) and \(customEndDate.formatted(date: .abbreviated, time: .omitted))."
+                                : "No dividend or interest payments were logged for \(monthName(for: selectedMonth)) \(selectedYear).")
                         )
                         .padding(.vertical, 30)
                     } else {
@@ -1237,6 +1295,11 @@ struct PassiveIncomeView: View {
         let calendar = Calendar.current
         return baseIncomeTransactions.filter { tx in
             if selectedPeriodType == .lifetime { return true }
+            if selectedPeriodType == .custom {
+                let startOfDay = calendar.startOfDay(for: customStartDate)
+                let endOfDay = calendar.date(bySettingHour: 23, minute: 59, second: 59, of: customEndDate) ?? customEndDate
+                return tx.date >= startOfDay && tx.date <= endOfDay
+            }
             let year = calendar.component(.year, from: tx.date)
             if selectedPeriodType == .yearly {
                 return year == selectedYear
@@ -1257,6 +1320,7 @@ struct PassiveIncomeView: View {
                 case .monthly: return "Income Receipts (\(monthName(for: selectedMonth)) \(selectedYear))"
                 case .yearly: return "Income Receipts (\(selectedYear))"
                 case .lifetime: return "Income Receipts (Lifetime)"
+                case .custom: return "Income Receipts (\(customStartDate.formatted(date: .abbreviated, time: .omitted)) - \(customEndDate.formatted(date: .abbreviated, time: .omitted)))"
                 }
             }()
             

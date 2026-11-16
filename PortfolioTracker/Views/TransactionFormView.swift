@@ -55,6 +55,8 @@ struct TransactionFormView: View {
     @State private var selectedBroker: Broker?
     @State private var setAsCurrentPrice: Bool = false
     @State private var inrExchangeRate: String = ""
+    @State private var isReinvested: Bool = true
+    @State private var showReinvestPrompt: Bool = false
     
     // SIP State
     @State private var sipConfig: TransactionTypeConfig
@@ -77,6 +79,13 @@ struct TransactionFormView: View {
     
     private var isUnitized: Bool {
         selectedConfig.isUnitBased
+    }
+    
+    private var isSellTransaction: Bool {
+        selectedConfig.rawType.uppercased().contains("SELL") ||
+        selectedConfig.rawType.uppercased().contains("WITHDRAWAL") ||
+        selectedConfig.rawType.uppercased().contains("MATURITY") ||
+        selectedConfig.cashDirection == .inflow
     }
     
     private var parsedAmount: Double? {
@@ -147,6 +156,23 @@ struct TransactionFormView: View {
         .onChange(of: sipAmountInput) { _, _ in generateSIPEntries() }
         .onChange(of: sipUnitsInput) { _, _ in generateSIPEntries() }
         .onChange(of: sipPricePerUnitInput) { _, _ in generateSIPEntries() }
+        .confirmationDialog(
+            "Is Sale Capital Reinvested?",
+            isPresented: $showReinvestPrompt,
+            titleVisibility: .visible
+        ) {
+            Button("Yes, Reinvest Capital (Rebalanced)") {
+                isReinvested = true
+                performSaveSingleTransaction()
+            }
+            Button("No, Cash Out / Withdrawn") {
+                isReinvested = false
+                performSaveSingleTransaction()
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("If reinvested, this transaction will be treated as Rebalanced and excluded from new Buy Inflows.")
+        }
     }
     
     // MARK: - Single Form Content
@@ -216,6 +242,30 @@ struct TransactionFormView: View {
             if asset.category?.currencyCode != "INR" {
                 TextField("INR Exchange Rate (1 \(asset.category?.currencyCode ?? "") = ? INR)", text: $inrExchangeRate)
                     .keyboardType(.decimalPad)
+            }
+        }
+        
+        if isSellTransaction {
+            Section("Capital Reinvestment & Rebalancing") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(isReinvested ? AppTheme.accent : .secondary)
+                        Text("Is this capital reinvested?")
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                    }
+                    Text("If reinvested, this will be marked as Rebalanced and excluded from new Buy Inflows.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    
+                    Picker("Capital Reinvestment", selection: $isReinvested) {
+                        Label("Reinvested", systemImage: "arrow.triangle.2.circlepath").tag(true)
+                        Label("Withdrawn", systemImage: "arrow.down.right.circle").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.vertical, 4)
             }
         }
         
@@ -467,6 +517,15 @@ struct TransactionFormView: View {
     
     private func saveSingleTransaction() {
         guard let amount = parsedAmount, amount > 0 else { return }
+        if isSellTransaction {
+            showReinvestPrompt = true
+        } else {
+            performSaveSingleTransaction()
+        }
+    }
+    
+    private func performSaveSingleTransaction() {
+        guard let amount = parsedAmount, amount > 0 else { return }
         
         let rateValue = Double(inrExchangeRate)
         let transaction = AssetTransaction(
@@ -477,7 +536,8 @@ struct TransactionFormView: View {
             notes: notesInput.isEmpty ? nil : notesInput,
             asset: asset,
             broker: selectedBroker,
-            inrExchangeRate: rateValue
+            inrExchangeRate: rateValue,
+            isReinvested: isSellTransaction ? isReinvested : nil
         )
         modelContext.insert(transaction)
         

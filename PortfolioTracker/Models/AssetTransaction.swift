@@ -27,6 +27,23 @@ final class AssetTransaction {
     var rawTypeRaw: String?
     var notes: String?
     
+    // Capital Reinvestment & Rebalancing Tracking
+    var isReinvested: Bool?
+    var reinvestedIntoAssetName: String?
+    
+    var isCapitalReinvested: Bool {
+        get { isReinvested ?? false }
+        set { isReinvested = newValue }
+    }
+    
+    var isSellOrWithdrawal: Bool {
+        type == .sell ||
+        rawType.uppercased().contains("SELL") ||
+        rawType.uppercased().contains("WITHDRAWAL") ||
+        rawType.uppercased().contains("MATURITY") ||
+        config.cashDirection == .inflow
+    }
+    
     var rawType: String {
         get {
             if let raw = rawTypeRaw, !raw.isEmpty {
@@ -82,7 +99,9 @@ final class AssetTransaction {
         createdAt: Date = Date(),
         asset: Asset? = nil,
         broker: Broker? = nil,
-        inrExchangeRate: Double? = nil
+        inrExchangeRate: Double? = nil,
+        isReinvested: Bool? = nil,
+        reinvestedIntoAssetName: String? = nil
     ) {
         let rType = rawType ?? type.rawValue
         self.rawTypeRaw = rType
@@ -108,5 +127,7 @@ final class AssetTransaction {
         self.asset = asset
         self.broker = broker
         self.inrExchangeRate = inrExchangeRate
+        self.isReinvested = isReinvested
+        self.reinvestedIntoAssetName = reinvestedIntoAssetName
     }
 }

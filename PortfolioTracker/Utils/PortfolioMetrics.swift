@@ -440,6 +440,9 @@ enum PortfolioMetrics {
     struct TransactionCounts {
         let buyCount: Int
         let sellCount: Int
+        let rebalancedSellCount: Int
+        let cashedOutSellCount: Int
+        let unclassifiedSellCount: Int
         let dividendCount: Int
         let totalCount: Int
         
@@ -451,8 +454,90 @@ enum PortfolioMetrics {
         var disciplineRatioText: String {
             if buyCount + sellCount == 0 { return "No Trades" }
             if sellCount == 0 { return "100% Buy / Contribution" }
+            if rebalancedSellCount > 0 && cashedOutSellCount == 0 {
+                return String(format: "%.0f%% Buy / Rebalance (0%% Cashed Out)", buyPercentage)
+            }
             return String(format: "%.0f%% Inflow / %.0f%% Outflow", buyPercentage, 100.0 - buyPercentage)
         }
+    }
+    
+    struct RebalancedFlowSummary {
+        let totalBuyVolume: Double
+        let totalSellVolume: Double
+        let reinvestedSellVolume: Double
+        let cashedOutSellVolume: Double
+        let rebalancedVolume: Double
+        let newInvestmentInflow: Double
+        let netCashFlow: Double
+        let buyCount: Int
+        let sellCount: Int
+        let rebalancedSellCount: Int
+        let cashedOutSellCount: Int
+        let unclassifiedSellCount: Int
+        let dividendCount: Int
+    }
+    
+    static func calculateFlowSummary(
+        transactions: [AssetTransaction],
+        rateProvider: ((AssetTransaction) -> Double)? = nil
+    ) -> RebalancedFlowSummary {
+        var buyVol = 0.0
+        var sellVol = 0.0
+        var reinvestedSellVol = 0.0
+        var cashedOutSellVol = 0.0
+        var buyCount = 0
+        var sellCount = 0
+        var rebalSellCount = 0
+        var cashOutSellCount = 0
+        var unclassifiedSellCount = 0
+        var divCount = 0
+        
+        for tx in transactions {
+            let rate = rateProvider?(tx) ?? 1.0
+            let amount = (tx.config.isUnitBased ? (tx.units * tx.pricePerUnit) : tx.amount) * rate
+            
+            if tx.type == .dividend || tx.rawType.uppercased().contains("DIVIDEND") {
+                divCount += 1
+            } else if tx.type == .buy || tx.config.cashDirection == .outflow {
+                buyVol += amount
+                buyCount += 1
+            } else if tx.type == .sell || tx.config.cashDirection == .inflow {
+                sellVol += amount
+                sellCount += 1
+                if tx.isCapitalReinvested {
+                    reinvestedSellVol += amount
+                    rebalSellCount += 1
+                } else {
+                    cashedOutSellVol += amount
+                    cashOutSellCount += 1
+                }
+                if tx.isReinvested == nil {
+                    unclassifiedSellCount += 1
+                }
+            } else {
+                divCount += 1
+            }
+        }
+        
+        let rebalancedVol = reinvestedSellVol > 0 ? (buyVol > 0 ? min(buyVol, reinvestedSellVol) : reinvestedSellVol) : 0.0
+        let newInvestmentInflow = max(0.0, buyVol - reinvestedSellVol)
+        let netCashFlow = newInvestmentInflow - cashedOutSellVol
+        
+        return RebalancedFlowSummary(
+            totalBuyVolume: buyVol,
+            totalSellVolume: sellVol,
+            reinvestedSellVolume: reinvestedSellVol,
+            cashedOutSellVolume: cashedOutSellVol,
+            rebalancedVolume: rebalancedVol,
+            newInvestmentInflow: newInvestmentInflow,
+            netCashFlow: netCashFlow,
+            buyCount: buyCount,
+            sellCount: sellCount,
+            rebalancedSellCount: rebalSellCount,
+            cashedOutSellCount: cashOutSellCount,
+            unclassifiedSellCount: unclassifiedSellCount,
+            dividendCount: divCount
+        )
     }
     
     static func transactionCounts(
@@ -475,6 +560,9 @@ enum PortfolioMetrics {
         
         var buy = 0
         var sell = 0
+        var rebalSell = 0
+        var cashOutSell = 0
+        var unclassifiedSell = 0
         var div = 0
         
         for tx in filtered {
@@ -482,14 +570,30 @@ enum PortfolioMetrics {
                 div += 1
             } else if tx.config.cashDirection == .outflow {
                 buy += 1
-            } else if tx.config.cashDirection == .inflow {
+            } else if tx.config.cashDirection == .inflow || tx.type == .sell {
                 sell += 1
+                if tx.isCapitalReinvested {
+                    rebalSell += 1
+                } else {
+                    cashOutSell += 1
+                }
+                if tx.isReinvested == nil {
+                    unclassifiedSell += 1
+                }
             } else {
                 div += 1
             }
         }
         
-        return TransactionCounts(buyCount: buy, sellCount: sell, dividendCount: div, totalCount: buy + sell + div)
+        return TransactionCounts(
+            buyCount: buy,
+            sellCount: sell,
+            rebalancedSellCount: rebalSell,
+            cashedOutSellCount: cashOutSell,
+            unclassifiedSellCount: unclassifiedSell,
+            dividendCount: div,
+            totalCount: buy + sell + div
+        )
     }
     
     // MARK: - Investment Recency Helpers
@@ -584,13 +688,128 @@ enum PortfolioMetrics {
         let fullLabel: String
         let isLTCG: Bool
         let daysHeld: Int
+        var isRealizedAtSale: Bool = false
     }
     
-    static func taxBadgeInfo(for tx: AssetTransaction, asset: Asset) -> TaxBadgeInfo? {
+    static func taxBadgeInfo(
+        for tx: AssetTransaction,
+        asset: Asset,
+        fifoDetail: TransactionFifoDetail? = nil
+    ) -> TaxBadgeInfo? {
         guard tx.type == .buy || tx.config.cashDirection == .outflow else { return nil }
-        let days = Calendar.current.dateComponents([.day], from: tx.date, to: Date()).day ?? 0
-        let thresholdMonths = asset.category?.ltcgMonths ?? ((asset.taxCountry == .us) ? 24 : 12)
         
+        let thresholdMonths: Int = {
+            if let custom = asset.category?.ltcgMonths { return custom }
+            if asset.taxCountry == .us || asset.category?.currencyCode == "USD" { return 24 }
+            if asset.taxAssetType == .equity { return 12 }
+            return 36
+        }()
+        let yrText = (thresholdMonths % 12 == 0) ? "\(thresholdMonths / 12)yr" : "\(thresholdMonths)mo"
+        
+        let isFullySold = (tx.type == .buy && fifoDetail?.buyStatus == .fullySold)
+        
+        if isFullySold {
+            if let matches = fifoDetail?.matchedBuyLots, !matches.isEmpty {
+                var ltcgUnits = 0.0
+                var stcgUnits = 0.0
+                var slabUnits = 0.0
+                var totalUnits = 0.0
+                var totalWeightedDays = 0.0
+                
+                for match in matches {
+                    let matchTax = FifoCalculator.determineTaxClass(
+                        country: asset.taxCountry,
+                        assetType: asset.taxAssetType,
+                        buyDate: match.buyDate,
+                        valuationDate: match.sellDate,
+                        slabRate: 0.30,
+                        ltcgThresholdMonths: thresholdMonths
+                    )
+                    
+                    let u = match.unitsTaken > 0 ? match.unitsTaken : 1.0
+                    totalUnits += u
+                    totalWeightedDays += Double(match.holdingDays) * u
+                    
+                    switch matchTax.classification {
+                    case .ltcg:
+                        ltcgUnits += u
+                    case .stcg:
+                        stcgUnits += u
+                    case .slab:
+                        slabUnits += u
+                    }
+                }
+                
+                let avgDays = totalUnits > 0 ? Int(totalWeightedDays / totalUnits) : 0
+                
+                if asset.taxAssetType == .debt || slabUnits == totalUnits {
+                    return TaxBadgeInfo(
+                        classification: .slab,
+                        label: "Slab",
+                        fullLabel: "Slab Rate at Sale",
+                        isLTCG: false,
+                        daysHeld: avgDays,
+                        isRealizedAtSale: true
+                    )
+                } else if ltcgUnits > 0 && stcgUnits > 0 {
+                    let isDominantLTCG = ltcgUnits >= stcgUnits
+                    return TaxBadgeInfo(
+                        classification: isDominantLTCG ? .ltcg : .stcg,
+                        label: "STCG / LTCG",
+                        fullLabel: "Mixed at Sale (STCG / LTCG)",
+                        isLTCG: isDominantLTCG,
+                        daysHeld: avgDays,
+                        isRealizedAtSale: true
+                    )
+                } else if ltcgUnits > 0 {
+                    return TaxBadgeInfo(
+                        classification: .ltcg,
+                        label: "LTCG",
+                        fullLabel: "LTCG at Sale (>\(yrText))",
+                        isLTCG: true,
+                        daysHeld: avgDays,
+                        isRealizedAtSale: true
+                    )
+                } else {
+                    return TaxBadgeInfo(
+                        classification: .stcg,
+                        label: "STCG",
+                        fullLabel: "STCG at Sale (<\(yrText))",
+                        isLTCG: false,
+                        daysHeld: avgDays,
+                        isRealizedAtSale: true
+                    )
+                }
+            } else {
+                let sellDate = asset.transactions
+                    .filter { $0.type == .sell && $0.date >= tx.date }
+                    .min(by: { $0.date < $1.date })?.date ?? tx.date
+                
+                let days = max(0, Calendar.current.dateComponents([.day], from: tx.date, to: sellDate).day ?? 0)
+                let taxDetails = FifoCalculator.determineTaxClass(
+                    country: asset.taxCountry,
+                    assetType: asset.taxAssetType,
+                    buyDate: tx.date,
+                    valuationDate: sellDate,
+                    slabRate: 0.30,
+                    ltcgThresholdMonths: thresholdMonths
+                )
+                let isLTCG = (taxDetails.classification == .ltcg)
+                let label = isLTCG ? "LTCG" : (taxDetails.classification == .stcg ? "STCG" : "Slab")
+                let fullLabel = isLTCG ? "LTCG at Sale (>\(yrText))" : (taxDetails.classification == .stcg ? "STCG at Sale (<\(yrText))" : "Slab Rate at Sale")
+                
+                return TaxBadgeInfo(
+                    classification: taxDetails.classification,
+                    label: label,
+                    fullLabel: fullLabel,
+                    isLTCG: isLTCG,
+                    daysHeld: days,
+                    isRealizedAtSale: true
+                )
+            }
+        }
+        
+        let days = Calendar.current.dateComponents([.day], from: tx.date, to: Date()).day ?? 0
         let taxDetails = FifoCalculator.determineTaxClass(
             country: asset.taxCountry,
             assetType: asset.taxAssetType,
@@ -601,7 +820,6 @@ enum PortfolioMetrics {
         )
         
         let isLTCG = (taxDetails.classification == .ltcg)
-        let yrText = (thresholdMonths % 12 == 0) ? "\(thresholdMonths / 12)yr" : "\(thresholdMonths)mo"
         let label = isLTCG ? "LTCG" : (taxDetails.classification == .stcg ? "STCG" : "Slab")
         let fullLabel = isLTCG ? "LTCG (>\(yrText))" : (taxDetails.classification == .stcg ? "STCG (<\(yrText))" : "Slab Rate")
         
@@ -610,7 +828,8 @@ enum PortfolioMetrics {
             label: label,
             fullLabel: fullLabel,
             isLTCG: isLTCG,
-            daysHeld: days
+            daysHeld: days,
+            isRealizedAtSale: false
         )
     }
 }

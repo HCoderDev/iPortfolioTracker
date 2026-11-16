@@ -16,12 +16,15 @@ struct PortfolioFlowsView: View {
         case monthly = "Monthly"
         case yearly = "Yearly"
         case lifetime = "Lifetime"
+        case custom = "Custom"
         var id: String { self.rawValue }
     }
     
     @State private var selectedPeriodType: PeriodType = .monthly
     @State private var selectedYear: Int = Calendar.current.component(.year, from: Date())
     @State private var selectedMonth: Int = Calendar.current.component(.month, from: Date())
+    @State private var customStartDate: Date = Calendar.current.date(byAdding: .month, value: -1, to: Date()) ?? Date()
+    @State private var customEndDate: Date = Date()
     @State private var displayInINR: Bool = true
     
     private func transactionRate(for tx: AssetTransaction) -> Double {
@@ -66,15 +69,24 @@ struct PortfolioFlowsView: View {
         return formatter.monthSymbols[number - 1]
     }
     
+    private var unclassifiedSellTransactions: [AssetTransaction] {
+        transactions.filter { tx in
+            (tx.type == .sell || tx.isSellOrWithdrawal) && tx.isReinvested == nil
+        }.sorted(by: { $0.date > $1.date })
+    }
+    
     // Structure to hold flows & trade count data
     struct FlowItem: Identifiable {
         let id: String
         let name: String
         let invested: Double
+        let newInvested: Double
+        let rebalanced: Double
         let withdrawn: Double
         let netFlow: Double
         let buyCount: Int
         let sellCount: Int
+        let rebalancedSellCount: Int
         let divCount: Int
     }
     
@@ -82,10 +94,13 @@ struct PortfolioFlowsView: View {
         let id: PersistentIdentifier
         let category: Category
         let invested: Double
+        let newInvested: Double
+        let rebalanced: Double
         let withdrawn: Double
         let netFlow: Double
         let buyCount: Int
         let sellCount: Int
+        let rebalancedSellCount: Int
         let divCount: Int
         let assetFlows: [FlowItem]
     }
@@ -94,22 +109,28 @@ struct PortfolioFlowsView: View {
         let id: PersistentIdentifier
         let name: String
         let currencyCode: String
-        let monthlyInflows: [Int: Double]
-        let monthlyTradeCounts: [Int: (buy: Int, sell: Int)]
-        let yearTotal: Double
+        let monthlyInflows: [Int: Double] // Fresh new inflows
+        let monthlyRebalanced: [Int: Double] // Rebalanced amounts
+        let monthlyTradeCounts: [Int: (buy: Int, sell: Int, rebal: Int)]
+        let yearTotal: Double // Total new inflows
+        let yearRebalancedTotal: Double // Total rebalanced
         let yearBuyCount: Int
         let yearSellCount: Int
+        let yearRebalCount: Int
         let assetRows: [YearlyAssetFlowRow]
     }
     
     struct YearlyAssetFlowRow: Identifiable {
         let id: String
         let name: String
-        let monthlyInflows: [Int: Double]
-        let monthlyTradeCounts: [Int: (buy: Int, sell: Int)]
-        let yearTotal: Double
+        let monthlyInflows: [Int: Double] // Fresh new inflows
+        let monthlyRebalanced: [Int: Double] // Rebalanced amounts
+        let monthlyTradeCounts: [Int: (buy: Int, sell: Int, rebal: Int)]
+        let yearTotal: Double // Total new inflows
+        let yearRebalancedTotal: Double // Total rebalanced
         let yearBuyCount: Int
         let yearSellCount: Int
+        let yearRebalCount: Int
     }
     
     struct LifetimeFlowRow: Identifiable {
@@ -117,10 +138,13 @@ struct PortfolioFlowsView: View {
         let name: String
         let currencyCode: String
         let yearlyNetFlows: [Int: Double]
-        let yearlyTradeCounts: [Int: (buy: Int, sell: Int)]
+        let yearlyRebalanced: [Int: Double]
+        let yearlyTradeCounts: [Int: (buy: Int, sell: Int, rebal: Int)]
         let overallNetFlow: Double
+        let overallRebalanced: Double
         let overallBuyCount: Int
         let overallSellCount: Int
+        let overallRebalCount: Int
         let assetRows: [LifetimeAssetFlowRow]
     }
     
@@ -128,10 +152,13 @@ struct PortfolioFlowsView: View {
         let id: String
         let name: String
         let yearlyNetFlows: [Int: Double]
-        let yearlyTradeCounts: [Int: (buy: Int, sell: Int)]
+        let yearlyRebalanced: [Int: Double]
+        let yearlyTradeCounts: [Int: (buy: Int, sell: Int, rebal: Int)]
         let overallNetFlow: Double
+        let overallRebalanced: Double
         let overallBuyCount: Int
         let overallSellCount: Int
+        let overallRebalCount: Int
     }
     
     private let headerHeight: CGFloat = 40
@@ -155,7 +182,8 @@ struct PortfolioFlowsView: View {
         
         for category in categories {
             var categoryYearlyNet: [Int: Double] = [:]
-            var categoryYearlyCounts: [Int: (buy: Int, sell: Int)] = [:]
+            var categoryYearlyRebalanced: [Int: Double] = [:]
+            var categoryYearlyCounts: [Int: (buy: Int, sell: Int, rebal: Int)] = [:]
             var assetRows: [LifetimeAssetFlowRow] = []
             
             let categoryTx = transactions.filter { tx in
@@ -166,18 +194,23 @@ struct PortfolioFlowsView: View {
             let assetsInCat = Dictionary(grouping: categoryTx.compactMap { $0.asset }, by: { $0.persistentModelID }).values.compactMap { $0.first }
             for asset in assetsInCat.sorted(by: { $0.name < $1.name }) {
                 var assetYearlyNet: [Int: Double] = [:]
-                var assetYearlyCounts: [Int: (buy: Int, sell: Int)] = [:]
+                var assetYearlyRebalanced: [Int: Double] = [:]
+                var assetYearlyCounts: [Int: (buy: Int, sell: Int, rebal: Int)] = [:]
                 let assetTx = categoryTx.filter { $0.asset?.persistentModelID == asset.persistentModelID }
                 
                 var assetTotalBuyCount = 0
                 var assetTotalSellCount = 0
+                var assetTotalRebalCount = 0
+                var assetOverallRebalanced = 0.0
                 
                 for year in yearsRange {
                     let yearTx = assetTx.filter { calendar.component(.year, from: $0.date) == year }
                     var invested = 0.0
+                    var rebalanced = 0.0
                     var withdrawn = 0.0
                     var buyCount = 0
                     var sellCount = 0
+                    var rebalCount = 0
                     
                     for tx in yearTx {
                         let amount = tx.units * tx.pricePerUnit * transactionRate(for: tx)
@@ -185,45 +218,59 @@ struct PortfolioFlowsView: View {
                             invested += amount
                             buyCount += 1
                         } else if tx.type == TransactionType.sell {
-                            withdrawn += amount
                             sellCount += 1
+                            if tx.isCapitalReinvested {
+                                rebalanced += amount
+                                rebalCount += 1
+                            } else {
+                                withdrawn += amount
+                            }
                         }
                     }
-                    assetYearlyNet[year] = invested - withdrawn
-                    assetYearlyCounts[year] = (buyCount, sellCount)
+                    let newInvested = max(0.0, invested - rebalanced)
+                    assetYearlyNet[year] = newInvested - withdrawn
+                    assetYearlyRebalanced[year] = rebalanced
+                    assetYearlyCounts[year] = (buyCount, sellCount, rebalCount)
                     assetTotalBuyCount += buyCount
                     assetTotalSellCount += sellCount
+                    assetTotalRebalCount += rebalCount
+                    assetOverallRebalanced += rebalanced
                 }
                 
-                let assetOverallNet = assetTx.reduce(0.0) { sum, tx in
-                    let amount = tx.units * tx.pricePerUnit * transactionRate(for: tx)
-                    if tx.type == .buy { return sum + amount }
-                    else if tx.type == .sell { return sum - amount }
-                    return sum
-                }
+                let assetOverallBuys = assetTx.filter { $0.type == .buy }.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
+                let assetOverallCashedOut = assetTx.filter { $0.type == .sell && !$0.isCapitalReinvested }.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
+                let assetOverallNewInvested = max(0.0, assetOverallBuys - assetOverallRebalanced)
+                let assetOverallNet = assetOverallNewInvested - assetOverallCashedOut
                 
                 if assetOverallNet != 0 || (assetTotalBuyCount + assetTotalSellCount) > 0 {
                     assetRows.append(LifetimeAssetFlowRow(
                         id: "\(asset.persistentModelID)",
                         name: asset.name,
                         yearlyNetFlows: assetYearlyNet,
+                        yearlyRebalanced: assetYearlyRebalanced,
                         yearlyTradeCounts: assetYearlyCounts,
                         overallNetFlow: assetOverallNet,
+                        overallRebalanced: assetOverallRebalanced,
                         overallBuyCount: assetTotalBuyCount,
-                        overallSellCount: assetTotalSellCount
+                        overallSellCount: assetTotalSellCount,
+                        overallRebalCount: assetTotalRebalCount
                     ))
                 }
             }
             
             var catTotalBuyCount = 0
             var catTotalSellCount = 0
+            var catTotalRebalCount = 0
+            var catOverallRebalanced = 0.0
             
             for year in yearsRange {
                 let yearTx = categoryTx.filter { calendar.component(.year, from: $0.date) == year }
                 var invested = 0.0
+                var rebalanced = 0.0
                 var withdrawn = 0.0
                 var buyCount = 0
                 var sellCount = 0
+                var rebalCount = 0
                 
                 for tx in yearTx {
                     let amount = tx.units * tx.pricePerUnit * transactionRate(for: tx)
@@ -231,22 +278,29 @@ struct PortfolioFlowsView: View {
                         invested += amount
                         buyCount += 1
                     } else if tx.type == .sell {
-                        withdrawn += amount
                         sellCount += 1
+                        if tx.isCapitalReinvested {
+                            rebalanced += amount
+                            rebalCount += 1
+                        } else {
+                            withdrawn += amount
+                        }
                     }
                 }
-                categoryYearlyNet[year] = invested - withdrawn
-                categoryYearlyCounts[year] = (buyCount, sellCount)
+                let newInvested = max(0.0, invested - rebalanced)
+                categoryYearlyNet[year] = newInvested - withdrawn
+                categoryYearlyRebalanced[year] = rebalanced
+                categoryYearlyCounts[year] = (buyCount, sellCount, rebalCount)
                 catTotalBuyCount += buyCount
                 catTotalSellCount += sellCount
+                catTotalRebalCount += rebalCount
+                catOverallRebalanced += rebalanced
             }
             
-            let categoryOverallNet = categoryTx.reduce(0.0) { sum, tx in
-                let amount = tx.units * tx.pricePerUnit * transactionRate(for: tx)
-                if tx.type == .buy { return sum + amount }
-                else if tx.type == .sell { return sum - amount }
-                return sum
-            }
+            let catOverallBuys = categoryTx.filter { $0.type == .buy }.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
+            let catOverallCashedOut = categoryTx.filter { $0.type == .sell && !$0.isCapitalReinvested }.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
+            let catOverallNewInvested = max(0.0, catOverallBuys - catOverallRebalanced)
+            let categoryOverallNet = catOverallNewInvested - catOverallCashedOut
             
             if categoryOverallNet != 0 || !assetRows.isEmpty || (catTotalBuyCount + catTotalSellCount) > 0 {
                 rows.append(LifetimeFlowRow(
@@ -254,10 +308,13 @@ struct PortfolioFlowsView: View {
                     name: category.name,
                     currencyCode: category.currencyCode,
                     yearlyNetFlows: categoryYearlyNet,
+                    yearlyRebalanced: categoryYearlyRebalanced,
                     yearlyTradeCounts: categoryYearlyCounts,
                     overallNetFlow: categoryOverallNet,
+                    overallRebalanced: catOverallRebalanced,
                     overallBuyCount: catTotalBuyCount,
                     overallSellCount: catTotalSellCount,
+                    overallRebalCount: catTotalRebalCount,
                     assetRows: assetRows
                 ))
             }
@@ -272,7 +329,8 @@ struct PortfolioFlowsView: View {
         
         for category in categories {
             var categoryMonthly: [Int: Double] = [:]
-            var categoryMonthlyCounts: [Int: (buy: Int, sell: Int)] = [:]
+            var categoryMonthlyRebalanced: [Int: Double] = [:]
+            var categoryMonthlyCounts: [Int: (buy: Int, sell: Int, rebal: Int)] = [:]
             var assetRows: [YearlyAssetFlowRow] = []
             
             let yearTx = transactions.filter { tx in
@@ -284,64 +342,87 @@ struct PortfolioFlowsView: View {
             let assetsInCat = Dictionary(grouping: yearTx.compactMap { $0.asset }, by: { $0.persistentModelID }).values.compactMap { $0.first }
             for asset in assetsInCat.sorted(by: { $0.name < $1.name }) {
                 var assetMonthly: [Int: Double] = [:]
-                var assetMonthlyCounts: [Int: (buy: Int, sell: Int)] = [:]
+                var assetMonthlyRebalanced: [Int: Double] = [:]
+                var assetMonthlyCounts: [Int: (buy: Int, sell: Int, rebal: Int)] = [:]
                 let assetTx = yearTx.filter { $0.asset?.persistentModelID == asset.persistentModelID }
                 
                 var assetYearBuy = 0
                 var assetYearSell = 0
+                var assetYearRebal = 0
                 
                 for month in 1...12 {
                     let monthBuys = assetTx.filter { calendar.component(.month, from: $0.date) == month && $0.type == .buy }
                     let monthSells = assetTx.filter { calendar.component(.month, from: $0.date) == month && $0.type == .sell }
+                    let monthRebalSells = monthSells.filter { $0.isCapitalReinvested }
                     
-                    let amount = monthBuys.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
-                    assetMonthly[month] = amount
-                    assetMonthlyCounts[month] = (monthBuys.count, monthSells.count)
+                    let buyAmount = monthBuys.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
+                    let rebalAmount = monthRebalSells.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
+                    let newInflow = max(0.0, buyAmount - rebalAmount)
+                    
+                    assetMonthly[month] = newInflow
+                    assetMonthlyRebalanced[month] = rebalAmount
+                    assetMonthlyCounts[month] = (monthBuys.count, monthSells.count, monthRebalSells.count)
                     
                     assetYearBuy += monthBuys.count
                     assetYearSell += monthSells.count
+                    assetYearRebal += monthRebalSells.count
                 }
                 
                 let assetTotal = assetMonthly.values.reduce(0.0, +)
-                if assetTotal > 0 || (assetYearBuy + assetYearSell) > 0 {
+                let assetRebalTotal = assetMonthlyRebalanced.values.reduce(0.0, +)
+                if assetTotal > 0 || assetRebalTotal > 0 || (assetYearBuy + assetYearSell) > 0 {
                     assetRows.append(YearlyAssetFlowRow(
                         id: "\(asset.persistentModelID)",
                         name: asset.name,
                         monthlyInflows: assetMonthly,
+                        monthlyRebalanced: assetMonthlyRebalanced,
                         monthlyTradeCounts: assetMonthlyCounts,
                         yearTotal: assetTotal,
+                        yearRebalancedTotal: assetRebalTotal,
                         yearBuyCount: assetYearBuy,
-                        yearSellCount: assetYearSell
+                        yearSellCount: assetYearSell,
+                        yearRebalCount: assetYearRebal
                     ))
                 }
             }
             
             var catYearBuy = 0
             var catYearSell = 0
+            var catYearRebal = 0
             
             for month in 1...12 {
                 let monthBuys = yearTx.filter { calendar.component(.month, from: $0.date) == month && $0.type == .buy }
                 let monthSells = yearTx.filter { calendar.component(.month, from: $0.date) == month && $0.type == .sell }
+                let monthRebalSells = monthSells.filter { $0.isCapitalReinvested }
                 
-                let amount = monthBuys.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
-                categoryMonthly[month] = amount
-                categoryMonthlyCounts[month] = (monthBuys.count, monthSells.count)
+                let buyAmount = monthBuys.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
+                let rebalAmount = monthRebalSells.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
+                let newInflow = max(0.0, buyAmount - rebalAmount)
+                
+                categoryMonthly[month] = newInflow
+                categoryMonthlyRebalanced[month] = rebalAmount
+                categoryMonthlyCounts[month] = (monthBuys.count, monthSells.count, monthRebalSells.count)
                 
                 catYearBuy += monthBuys.count
                 catYearSell += monthSells.count
+                catYearRebal += monthRebalSells.count
             }
             
             let categoryTotal = categoryMonthly.values.reduce(0.0, +)
-            if categoryTotal > 0 || !assetRows.isEmpty || (catYearBuy + catYearSell) > 0 {
+            let categoryRebalTotal = categoryMonthlyRebalanced.values.reduce(0.0, +)
+            if categoryTotal > 0 || categoryRebalTotal > 0 || !assetRows.isEmpty || (catYearBuy + catYearSell) > 0 {
                 rows.append(YearlyFlowRow(
                     id: category.persistentModelID,
                     name: category.name,
                     currencyCode: category.currencyCode,
                     monthlyInflows: categoryMonthly,
+                    monthlyRebalanced: categoryMonthlyRebalanced,
                     monthlyTradeCounts: categoryMonthlyCounts,
                     yearTotal: categoryTotal,
+                    yearRebalancedTotal: categoryRebalTotal,
                     yearBuyCount: catYearBuy,
                     yearSellCount: catYearSell,
+                    yearRebalCount: catYearRebal,
                     assetRows: assetRows
                 ))
             }
@@ -351,12 +432,26 @@ struct PortfolioFlowsView: View {
     }
     
     // Computed flows & trade counts based on selections
-    private var flowsData: (categories: [CategoryFlow], totalInvested: Double, totalWithdrawn: Double, totalNetFlow: Double, totalBuyCount: Int, totalSellCount: Int, totalDivCount: Int) {
+    private var flowsData: (
+        categories: [CategoryFlow],
+        totalInvested: Double,
+        totalNewInflow: Double,
+        totalRebalanced: Double,
+        totalWithdrawn: Double,
+        totalNetFlow: Double,
+        totalBuyCount: Int,
+        totalSellCount: Int,
+        totalRebalancedCount: Int,
+        unclassifiedCount: Int,
+        totalDivCount: Int
+    ) {
         var categoryFlows: [CategoryFlow] = []
         var totalInvested = 0.0
+        var totalRebalanced = 0.0
         var totalWithdrawn = 0.0
         var totalBuyCount = 0
         var totalSellCount = 0
+        var totalRebalancedCount = 0
         var totalDivCount = 0
         
         let calendar = Calendar.current
@@ -369,6 +464,11 @@ struct PortfolioFlowsView: View {
             if selectedPeriodType == .lifetime {
                 return true
             }
+            if selectedPeriodType == .custom {
+                let startOfDay = calendar.startOfDay(for: customStartDate)
+                let endOfDay = calendar.date(bySettingHour: 23, minute: 59, second: 59, of: customEndDate) ?? customEndDate
+                return tx.date >= startOfDay && tx.date <= endOfDay
+            }
             let year = calendar.component(.year, from: tx.date)
             if selectedPeriodType == .yearly {
                 return year == selectedYear
@@ -378,11 +478,15 @@ struct PortfolioFlowsView: View {
             }
         }
         
+        let unclassifiedCount = filteredTransactions.filter { ($0.type == .sell || $0.isSellOrWithdrawal) && $0.isReinvested == nil }.count
+        
         for category in categories {
             var categoryInvested = 0.0
+            var categoryRebalanced = 0.0
             var categoryWithdrawn = 0.0
             var categoryBuy = 0
             var categorySell = 0
+            var categoryRebal = 0
             var categoryDiv = 0
             var assetFlows: [FlowItem] = []
             
@@ -393,9 +497,11 @@ struct PortfolioFlowsView: View {
                 let assetTx = categoryTx.filter { $0.asset?.persistentModelID == asset.persistentModelID }
                 
                 var assetInvested = 0.0
+                var assetRebalanced = 0.0
                 var assetWithdrawn = 0.0
                 var assetBuy = 0
                 var assetSell = 0
+                var assetRebal = 0
                 var assetDiv = 0
                 
                 for tx in assetTx {
@@ -405,22 +511,33 @@ struct PortfolioFlowsView: View {
                         assetInvested += amount
                         assetBuy += 1
                     case .sell:
-                        assetWithdrawn += amount
                         assetSell += 1
+                        if tx.isCapitalReinvested {
+                            assetRebalanced += amount
+                            assetRebal += 1
+                        } else {
+                            assetWithdrawn += amount
+                        }
                     case .dividend:
                         assetDiv += 1
                     }
                 }
                 
-                if assetInvested > 0 || assetWithdrawn > 0 || (assetBuy + assetSell) > 0 {
+                let assetNewInvested = max(0.0, assetInvested - assetRebalanced)
+                let assetNetFlow = assetNewInvested - assetWithdrawn
+                
+                if assetInvested > 0 || assetRebalanced > 0 || assetWithdrawn > 0 || (assetBuy + assetSell) > 0 {
                     assetFlows.append(FlowItem(
                         id: "\(asset.persistentModelID)",
                         name: asset.name,
                         invested: assetInvested,
+                        newInvested: assetNewInvested,
+                        rebalanced: assetRebalanced,
                         withdrawn: assetWithdrawn,
-                        netFlow: assetInvested - assetWithdrawn,
+                        netFlow: assetNetFlow,
                         buyCount: assetBuy,
                         sellCount: assetSell,
+                        rebalancedSellCount: assetRebal,
                         divCount: assetDiv
                     ))
                 }
@@ -433,35 +550,63 @@ struct PortfolioFlowsView: View {
                     categoryInvested += amount
                     categoryBuy += 1
                 case .sell:
-                    categoryWithdrawn += amount
                     categorySell += 1
+                    if tx.isCapitalReinvested {
+                        categoryRebalanced += amount
+                        categoryRebal += 1
+                    } else {
+                        categoryWithdrawn += amount
+                    }
                 case .dividend:
                     categoryDiv += 1
                 }
             }
             
-            if categoryInvested > 0 || categoryWithdrawn > 0 || !assetFlows.isEmpty || (categoryBuy + categorySell) > 0 {
+            let categoryNewInvested = max(0.0, categoryInvested - categoryRebalanced)
+            let categoryNetFlow = categoryNewInvested - categoryWithdrawn
+            
+            if categoryInvested > 0 || categoryRebalanced > 0 || categoryWithdrawn > 0 || !assetFlows.isEmpty || (categoryBuy + categorySell) > 0 {
                 categoryFlows.append(CategoryFlow(
                     id: category.persistentModelID,
                     category: category,
                     invested: categoryInvested,
+                    newInvested: categoryNewInvested,
+                    rebalanced: categoryRebalanced,
                     withdrawn: categoryWithdrawn,
-                    netFlow: categoryInvested - categoryWithdrawn,
+                    netFlow: categoryNetFlow,
                     buyCount: categoryBuy,
                     sellCount: categorySell,
+                    rebalancedSellCount: categoryRebal,
                     divCount: categoryDiv,
                     assetFlows: assetFlows
                 ))
                 
                 totalInvested += categoryInvested
+                totalRebalanced += categoryRebalanced
                 totalWithdrawn += categoryWithdrawn
                 totalBuyCount += categoryBuy
                 totalSellCount += categorySell
+                totalRebalancedCount += categoryRebal
                 totalDivCount += categoryDiv
             }
         }
         
-        return (categoryFlows, totalInvested, totalWithdrawn, totalInvested - totalWithdrawn, totalBuyCount, totalSellCount, totalDivCount)
+        let totalNewInflow = max(0.0, totalInvested - totalRebalanced)
+        let totalNetFlow = totalNewInflow - totalWithdrawn
+        
+        return (
+            categoryFlows,
+            totalInvested,
+            totalNewInflow,
+            totalRebalanced,
+            totalWithdrawn,
+            totalNetFlow,
+            totalBuyCount,
+            totalSellCount,
+            totalRebalancedCount,
+            unclassifiedCount,
+            totalDivCount
+        )
     }
     
     @State private var showCopiedToast: Bool = false
@@ -472,6 +617,7 @@ struct PortfolioFlowsView: View {
             case .monthly: return "\(monthName(for: selectedMonth)) \(selectedYear)"
             case .yearly: return "Year \(selectedYear)"
             case .lifetime: return "Lifetime (\(startingYear) - \(currentYear))"
+            case .custom: return "\(customStartDate.formatted(date: .abbreviated, time: .omitted)) - \(customEndDate.formatted(date: .abbreviated, time: .omitted))"
             }
         }()
         
@@ -486,14 +632,16 @@ struct PortfolioFlowsView: View {
         
         ## 1. Summary Overview
         - **Total Capital Invested**: \(currencySymbol)\(data.totalInvested.formattedComma)
-        - **Total Capital Withdrawn**: \(currencySymbol)\(data.totalWithdrawn.formattedComma)
+        - **New Investment Inflow (Fresh Capital)**: \(currencySymbol)\(data.totalNewInflow.formattedComma)
+        - **Capital Rebalanced**: \(currencySymbol)\(data.totalRebalanced.formattedComma) (Excluded from Buy Inflow)
+        - **Total Capital Withdrawn (Cashed Out)**: \(currencySymbol)\(data.totalWithdrawn.formattedComma)
         - **Net Cash Flow**: \(currencySymbol)\(data.totalNetFlow.formattedComma)
-        - **Total Trade Activity**: \(data.totalBuyCount) BUYs, \(data.totalSellCount) SELLs, \(data.totalDivCount) Dividend Entries
+        - **Total Trade Activity**: \(data.totalBuyCount) BUYs, \(data.totalSellCount) SELLs (\(data.totalRebalancedCount) Rebalanced), \(data.totalDivCount) Dividend Entries
         
         ## 2. Category & Asset Inflow Breakdown
         """
         
-        if selectedPeriodType == .monthly {
+        if selectedPeriodType == .monthly || selectedPeriodType == .custom {
             for catFlow in data.categories {
                 prompt += "\n\n### Category: \(catFlow.category.name)"
                 prompt += "\n- Net Category Inflow: \(currencySymbol)\(catFlow.netFlow.formattedComma) (\(catFlow.buyCount) B, \(catFlow.sellCount) S, \(catFlow.divCount) D)"
@@ -561,7 +709,7 @@ struct PortfolioFlowsView: View {
                         }
                         .pickerStyle(.segmented)
                         
-                        if selectedPeriodType != .lifetime {
+                        if selectedPeriodType == .monthly || selectedPeriodType == .yearly {
                             HStack(spacing: 12) {
                                 // Year Selector
                                 Menu {
@@ -607,6 +755,26 @@ struct PortfolioFlowsView: View {
                                     }
                                 }
                             }
+                        } else if selectedPeriodType == .custom {
+                            HStack(spacing: 16) {
+                                HStack(spacing: 8) {
+                                    Text("From:")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                    DatePicker("", selection: $customStartDate, displayedComponents: .date)
+                                        .labelsHidden()
+                                }
+                                
+                                HStack(spacing: 8) {
+                                    Text("To:")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                    DatePicker("", selection: $customEndDate, displayedComponents: .date)
+                                        .labelsHidden()
+                                }
+                                Spacer()
+                            }
+                            .padding(.top, 2)
                         }
                     }
                     .modifier(AppTheme.cardStyle())
@@ -622,7 +790,9 @@ struct PortfolioFlowsView: View {
                                  ? "Summary & Activity for \(monthName(for: selectedMonth)) \(selectedYear)"
                                  : (selectedPeriodType == .yearly
                                     ? "Summary & Activity for \(selectedYear)"
-                                    : "Lifetime Summary (\(startingYear) - \(currentYear))"))
+                                    : (selectedPeriodType == .lifetime
+                                       ? "Lifetime Summary (\(startingYear) - \(currentYear))"
+                                       : "Custom Period Summary (\(customStartDate.formatted(date: .abbreviated, time: .omitted)) - \(customEndDate.formatted(date: .abbreviated, time: .omitted)))")))
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.primary)
                             
@@ -657,15 +827,32 @@ struct PortfolioFlowsView: View {
                     // Cash Flow Amounts Row
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Total Invested")
+                            Text("New Inflows")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Text("\(currencyPrefix)\(data.totalInvested.formattedComma)")
+                            Text("\(currencyPrefix)\(data.totalNewInflow.formattedComma)")
                                 .font(.system(size: 20, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(AppTheme.accent)
                         }
                         Spacer()
+                        if data.totalRebalanced > 0 {
+                            VStack(alignment: .center, spacing: 4) {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.system(size: 9))
+                                    Text("Rebalanced")
+                                }
+                                .font(.caption)
+                                .foregroundStyle(.purple)
+                                
+                                Text("\(currencyPrefix)\(data.totalRebalanced.formattedComma)")
+                                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.purple)
+                            }
+                            Spacer()
+                        }
                         VStack(alignment: .trailing, spacing: 4) {
                             Text("Total Withdrawn")
                                 .font(.caption)
@@ -673,12 +860,12 @@ struct PortfolioFlowsView: View {
                             Text("\(currencyPrefix)\(data.totalWithdrawn.formattedComma)")
                                 .font(.system(size: 20, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(AppTheme.loss)
                         }
                     }
                     
                     HStack {
-                        Text("Net Portfolio Flow")
+                        Text("Net Cash Inflow (New - Withdrawn)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -693,7 +880,7 @@ struct PortfolioFlowsView: View {
                             Text("Trade Transactions")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Text("\(data.totalBuyCount) BUY · \(data.totalSellCount) SELL · \(data.totalDivCount) DIV")
+                            Text("\(data.totalBuyCount) BUY · \(data.totalSellCount) SELL (\(data.totalRebalancedCount) Rebalanced) · \(data.totalDivCount) DIV")
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.primary)
                         }
@@ -715,6 +902,59 @@ struct PortfolioFlowsView: View {
                 }
                 .modifier(AppTheme.cardStyle())
                 .padding(.horizontal, 20)
+
+                // Unclassified Sell Transactions Interactive Card
+                if !unclassifiedSellTransactions.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Image(systemName: "questionmark.circle.fill")
+                                .foregroundStyle(Color.orange)
+                            Text("\(unclassifiedSellTransactions.count) Sell Transaction(s) Need Reinvestment Status")
+                                .font(.subheadline)
+                                .fontWeight(.bold)
+                        }
+                        Text("Specify whether sale capital was reinvested (rebalanced) so Inflows show fresh capital accurately.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        
+                        ForEach(unclassifiedSellTransactions.prefix(4)) { tx in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(tx.asset?.name ?? "Asset")
+                                        .font(.caption).fontWeight(.semibold)
+                                    Text("\(tx.date.formatted(date: .abbreviated, time: .omitted)) · \(displayInINR ? "₹" : "")\((tx.amount * transactionRate(for: tx)).formattedComma)")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Reinvest") {
+                                    withAnimation {
+                                        tx.isReinvested = true
+                                    }
+                                }
+                                .font(.caption2.bold())
+                                .buttonStyle(.borderedProminent)
+                                .tint(.purple)
+                                .controlSize(.mini)
+                                
+                                Button("Cash Out") {
+                                    withAnimation {
+                                        tx.isReinvested = false
+                                    }
+                                }
+                                .font(.caption2.bold())
+                                .buttonStyle(.bordered)
+                                .tint(.secondary)
+                                .controlSize(.mini)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    .padding(14)
+                    .background(Color.orange.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange.opacity(0.3), lineWidth: 1))
+                    .padding(.horizontal, 20)
+                }
 
 
                 
@@ -747,9 +987,11 @@ struct PortfolioFlowsView: View {
                 } else {
                     if data.categories.isEmpty {
                         ContentUnavailableView(
-                            "No Activity",
+                            selectedPeriodType == .custom ? "No Activity in Selected Range" : "No Activity",
                             systemImage: "arrow.up.arrow.down.circle",
-                            description: Text("No investments, withdrawals, or trades logged in this period.")
+                            description: Text(selectedPeriodType == .custom
+                                ? "No investments, withdrawals, or trades logged between \(customStartDate.formatted(date: .abbreviated, time: .omitted)) and \(customEndDate.formatted(date: .abbreviated, time: .omitted))."
+                                : "No investments, withdrawals, or trades logged in this period.")
                         )
                         .padding(.vertical, 40)
                     } else {
@@ -776,14 +1018,30 @@ struct PortfolioFlowsView: View {
                                                 Spacer()
                                                 
                                                 // Trade count badge on category row
-                                                Text("\(catFlow.buyCount)B / \(catFlow.sellCount)S")
-                                                    .font(.caption2)
-                                                    .fontWeight(.bold)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(catFlow.sellCount == 0 ? AppTheme.profit.opacity(0.12) : Color.orange.opacity(0.12))
-                                                    .foregroundStyle(catFlow.sellCount == 0 ? AppTheme.profit : Color.orange)
-                                                    .clipShape(Capsule())
+                                                HStack(spacing: 4) {
+                                                    Text("\(catFlow.buyCount)B / \(catFlow.sellCount)S")
+                                                        .font(.caption2)
+                                                        .fontWeight(.bold)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(catFlow.sellCount == 0 ? AppTheme.profit.opacity(0.12) : Color.orange.opacity(0.12))
+                                                        .foregroundStyle(catFlow.sellCount == 0 ? AppTheme.profit : Color.orange)
+                                                        .clipShape(Capsule())
+                                                    
+                                                    if catFlow.rebalanced > 0 {
+                                                        HStack(spacing: 2) {
+                                                            Image(systemName: "arrow.triangle.2.circlepath")
+                                                                .font(.system(size: 8))
+                                                            Text("Rebal")
+                                                                .font(.system(size: 9, weight: .bold))
+                                                        }
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color.purple.opacity(0.15))
+                                                        .foregroundStyle(Color.purple)
+                                                        .clipShape(Capsule())
+                                                    }
+                                                }
                                                 
                                                 Image(systemName: expandedCategories.contains(catFlow.id) ? "chevron.up" : "chevron.down")
                                                     .font(.caption)
@@ -793,13 +1051,13 @@ struct PortfolioFlowsView: View {
                                             // 3-Column Amount & Trade Table
                                             HStack {
                                                 VStack(alignment: .leading, spacing: 2) {
-                                                    Text("Invested")
+                                                    Text("New Inflows")
                                                         .font(.caption2)
                                                         .foregroundStyle(.secondary)
-                                                    Text(catFlow.invested.formattedComma)
+                                                    Text(catFlow.newInvested.formattedComma)
                                                         .font(.subheadline)
                                                         .fontWeight(.semibold)
-                                                        .foregroundStyle(.primary)
+                                                        .foregroundStyle(AppTheme.accent)
                                                     Text("\(catFlow.buyCount) Buy Txs")
                                                         .font(.system(size: 9, weight: .bold))
                                                         .foregroundStyle(AppTheme.profit)
@@ -807,30 +1065,35 @@ struct PortfolioFlowsView: View {
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                                 
                                                 VStack(alignment: .center, spacing: 2) {
+                                                    HStack(spacing: 2) {
+                                                        Image(systemName: "arrow.triangle.2.circlepath")
+                                                            .font(.system(size: 8))
+                                                        Text("Rebalanced")
+                                                    }
+                                                    .font(.caption2)
+                                                    .foregroundStyle(catFlow.rebalanced > 0 ? Color.purple : .secondary)
+                                                    
+                                                    Text(catFlow.rebalanced > 0 ? catFlow.rebalanced.formattedComma : "-")
+                                                        .font(.subheadline)
+                                                        .fontWeight(.semibold)
+                                                        .foregroundStyle(catFlow.rebalanced > 0 ? Color.purple : .secondary)
+                                                    Text("\(catFlow.rebalancedSellCount) Rebal Sells")
+                                                        .font(.system(size: 9, weight: .bold))
+                                                        .foregroundStyle(catFlow.rebalancedSellCount > 0 ? Color.purple : .secondary)
+                                                }
+                                                .frame(maxWidth: .infinity, alignment: .center)
+                                                
+                                                VStack(alignment: .trailing, spacing: 2) {
                                                     Text("Withdrawn")
                                                         .font(.caption2)
                                                         .foregroundStyle(.secondary)
                                                     Text(catFlow.withdrawn.formattedComma)
                                                         .font(.subheadline)
                                                         .fontWeight(.semibold)
-                                                        .foregroundStyle(.primary)
-                                                    Text("\(catFlow.sellCount) Sell Txs")
+                                                        .foregroundStyle(catFlow.withdrawn > 0 ? AppTheme.loss : .secondary)
+                                                    Text("\(catFlow.sellCount - catFlow.rebalancedSellCount) Cashed Out")
                                                         .font(.system(size: 9, weight: .bold))
-                                                        .foregroundStyle(catFlow.sellCount == 0 ? .secondary : AppTheme.loss)
-                                                }
-                                                .frame(maxWidth: .infinity, alignment: .center)
-                                                
-                                                VStack(alignment: .trailing, spacing: 2) {
-                                                    Text("Net Flow")
-                                                        .font(.caption2)
-                                                        .foregroundStyle(.secondary)
-                                                    Text(abs(catFlow.netFlow).formattedComma)
-                                                        .font(.subheadline)
-                                                        .fontWeight(.bold)
-                                                        .foregroundStyle(catFlow.netFlow == 0 ? .primary : (catFlow.netFlow > 0 ? AppTheme.profit : AppTheme.loss))
-                                                    Text("\(catFlow.divCount) Div Txs")
-                                                        .font(.system(size: 9, weight: .bold))
-                                                        .foregroundStyle(AppTheme.warning)
+                                                        .foregroundStyle((catFlow.sellCount - catFlow.rebalancedSellCount) == 0 ? .secondary : AppTheme.loss)
                                                 }
                                                 .frame(maxWidth: .infinity, alignment: .trailing)
                                             }
@@ -849,10 +1112,13 @@ struct PortfolioFlowsView: View {
                                                 Text("Asset Name")
                                                     .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
                                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                                Text("Invested (Buys)")
+                                                Text("New Inflow")
                                                     .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
                                                     .frame(maxWidth: .infinity, alignment: .trailing)
-                                                Text("Withdrawn (Sells)")
+                                                Text("Rebalanced")
+                                                    .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
+                                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                                Text("Withdrawn")
                                                     .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
                                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                                 Text("Net Flow")
@@ -873,18 +1139,28 @@ struct PortfolioFlowsView: View {
                                                     .frame(maxWidth: .infinity, alignment: .leading)
                                                     
                                                     VStack(alignment: .trailing, spacing: 2) {
-                                                        Text(assetFlow.invested > 0 ? assetFlow.invested.formattedComma : "-")
-                                                            .font(.caption).foregroundStyle(.secondary)
+                                                        Text(assetFlow.newInvested > 0 ? assetFlow.newInvested.formattedComma : "-")
+                                                            .font(.caption).foregroundStyle(assetFlow.newInvested > 0 ? AppTheme.accent : .secondary)
                                                         Text("\(assetFlow.buyCount)B")
                                                             .font(.system(size: 9, weight: .bold)).foregroundStyle(AppTheme.profit)
                                                     }
                                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                                     
                                                     VStack(alignment: .trailing, spacing: 2) {
+                                                        Text(assetFlow.rebalanced > 0 ? assetFlow.rebalanced.formattedComma : "-")
+                                                            .font(.caption).foregroundStyle(assetFlow.rebalanced > 0 ? Color.purple : .secondary)
+                                                        if assetFlow.rebalancedSellCount > 0 {
+                                                            Text("\(assetFlow.rebalancedSellCount)R")
+                                                                .font(.system(size: 9, weight: .bold)).foregroundStyle(Color.purple)
+                                                        }
+                                                    }
+                                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                                    
+                                                    VStack(alignment: .trailing, spacing: 2) {
                                                         Text(assetFlow.withdrawn > 0 ? assetFlow.withdrawn.formattedComma : "-")
                                                             .font(.caption).foregroundStyle(.secondary)
-                                                        Text("\(assetFlow.sellCount)S")
-                                                            .font(.system(size: 9, weight: .bold)).foregroundStyle(assetFlow.sellCount == 0 ? .secondary : AppTheme.loss)
+                                                        Text("\(assetFlow.sellCount - assetFlow.rebalancedSellCount)S")
+                                                            .font(.system(size: 9, weight: .bold)).foregroundStyle((assetFlow.sellCount - assetFlow.rebalancedSellCount) == 0 ? .secondary : AppTheme.loss)
                                                     }
                                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                                     
@@ -1011,17 +1287,24 @@ struct PortfolioFlowsView: View {
                     HStack(spacing: 0) {
                         ForEach(months, id: \.self) { month in
                             let val = row.monthlyInflows[month] ?? 0.0
-                            let counts = row.monthlyTradeCounts[month] ?? (0, 0)
+                            let rebal = row.monthlyRebalanced[month] ?? 0.0
+                            let counts = row.monthlyTradeCounts[month] ?? (0, 0, 0)
                             
                             VStack(spacing: 1) {
-                                Text(val > 0 ? val.formattedCompact : "-")
+                                Text(val > 0 ? val.formattedCompact : (rebal > 0 ? "-" : "-"))
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(val > 0 ? Color.primary : Color.gray)
+                                
+                                if rebal > 0 {
+                                    Text("R: \(rebal.formattedCompact)")
+                                        .font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(Color.purple)
+                                }
                                 
                                 if counts.buy > 0 || counts.sell > 0 {
                                     Text("\(counts.buy)B/\(counts.sell)S")
                                         .font(.system(size: 8, weight: .semibold))
-                                        .foregroundStyle(counts.sell == 0 ? AppTheme.profit : AppTheme.loss)
+                                        .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
                                 }
                             }
                             .frame(width: scrollCellWidth, height: categoryRowHeight)
@@ -1033,17 +1316,24 @@ struct PortfolioFlowsView: View {
                         HStack(spacing: 0) {
                             ForEach(months, id: \.self) { month in
                                 let val = assetRow.monthlyInflows[month] ?? 0.0
-                                let counts = assetRow.monthlyTradeCounts[month] ?? (0, 0)
+                                let rebal = assetRow.monthlyRebalanced[month] ?? 0.0
+                                let counts = assetRow.monthlyTradeCounts[month] ?? (0, 0, 0)
                                 
                                 VStack(spacing: 1) {
-                                    Text(val > 0 ? val.formattedCompact : "-")
+                                    Text(val > 0 ? val.formattedCompact : (rebal > 0 ? "-" : "-"))
                                         .font(.system(size: 10))
                                         .foregroundStyle(val > 0 ? Color.primary : Color.gray)
+                                    
+                                    if rebal > 0 {
+                                        Text("R: \(rebal.formattedCompact)")
+                                            .font(.system(size: 8, weight: .bold))
+                                            .foregroundStyle(Color.purple)
+                                    }
                                     
                                     if counts.buy > 0 || counts.sell > 0 {
                                         Text("\(counts.buy)B/\(counts.sell)S")
                                             .font(.system(size: 8, weight: .semibold))
-                                            .foregroundStyle(counts.sell == 0 ? AppTheme.profit : AppTheme.loss)
+                                            .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
                                     }
                                 }
                                 .frame(width: scrollCellWidth, height: assetRowHeight)
@@ -1076,6 +1366,11 @@ struct PortfolioFlowsView: View {
                         VStack(spacing: 1) {
                             Text(row.yearTotal.formattedCompact)
                                 .font(.caption).fontWeight(.bold).foregroundStyle(AppTheme.accent)
+                            if row.yearRebalancedTotal > 0 {
+                                Text("R: \(row.yearRebalancedTotal.formattedCompact)")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(Color.purple)
+                            }
                             Text("\(row.yearBuyCount)B/\(row.yearSellCount)S")
                                 .font(.system(size: 8, weight: .bold))
                                 .foregroundStyle(row.yearSellCount == 0 ? AppTheme.profit : Color.orange)
@@ -1087,6 +1382,11 @@ struct PortfolioFlowsView: View {
                             VStack(spacing: 1) {
                                 Text(assetRow.yearTotal.formattedCompact)
                                     .font(.caption).fontWeight(.semibold).foregroundStyle(.primary)
+                                if assetRow.yearRebalancedTotal > 0 {
+                                    Text("R: \(assetRow.yearRebalancedTotal.formattedCompact)")
+                                        .font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(Color.purple)
+                                }
                                 Text("\(assetRow.yearBuyCount)B/\(assetRow.yearSellCount)S")
                                     .font(.system(size: 8, weight: .semibold))
                                     .foregroundStyle(assetRow.yearSellCount == 0 ? AppTheme.profit : Color.orange)
@@ -1103,7 +1403,7 @@ struct PortfolioFlowsView: View {
     @ViewBuilder
     private func yearlyInflowGridView(rows: [YearlyFlowRow]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Breakdown by Category & Asset (Inflows & Trades)")
+            Text("Breakdown by Category & Asset (New Inflows & Rebalancing)")
                 .font(.headline)
                 .padding(.horizontal)
                 .padding(.top, 8)
@@ -1185,17 +1485,24 @@ struct PortfolioFlowsView: View {
                     HStack(spacing: 0) {
                         ForEach(yearsRange, id: \.self) { year in
                             let val = row.yearlyNetFlows[year] ?? 0.0
-                            let counts = row.yearlyTradeCounts[year] ?? (0, 0)
+                            let rebal = row.yearlyRebalanced[year] ?? 0.0
+                            let counts = row.yearlyTradeCounts[year] ?? (0, 0, 0)
                             
                             VStack(spacing: 1) {
                                 Text(val != 0 ? val.formattedCompact : "-")
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(val == 0 ? Color.gray : (val > 0 ? AppTheme.profit : AppTheme.loss))
                                 
+                                if rebal > 0 {
+                                    Text("R: \(rebal.formattedCompact)")
+                                        .font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(Color.purple)
+                                }
+                                
                                 if counts.buy > 0 || counts.sell > 0 {
                                     Text("\(counts.buy)B/\(counts.sell)S")
                                         .font(.system(size: 8, weight: .semibold))
-                                        .foregroundStyle(counts.sell == 0 ? AppTheme.profit : AppTheme.loss)
+                                        .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
                                 }
                             }
                             .frame(width: scrollCellWidth, height: categoryRowHeight)
@@ -1207,17 +1514,24 @@ struct PortfolioFlowsView: View {
                         HStack(spacing: 0) {
                             ForEach(yearsRange, id: \.self) { year in
                                 let val = assetRow.yearlyNetFlows[year] ?? 0.0
-                                let counts = assetRow.yearlyTradeCounts[year] ?? (0, 0)
+                                let rebal = assetRow.yearlyRebalanced[year] ?? 0.0
+                                let counts = assetRow.yearlyTradeCounts[year] ?? (0, 0, 0)
                                 
                                 VStack(spacing: 1) {
                                     Text(val != 0 ? val.formattedCompact : "-")
                                         .font(.system(size: 10))
                                         .foregroundStyle(val == 0 ? Color.gray : (val > 0 ? AppTheme.profit : AppTheme.loss))
                                     
+                                    if rebal > 0 {
+                                        Text("R: \(rebal.formattedCompact)")
+                                            .font(.system(size: 8, weight: .bold))
+                                            .foregroundStyle(Color.purple)
+                                    }
+                                    
                                     if counts.buy > 0 || counts.sell > 0 {
                                         Text("\(counts.buy)B/\(counts.sell)S")
                                             .font(.system(size: 8, weight: .semibold))
-                                            .foregroundStyle(counts.sell == 0 ? AppTheme.profit : AppTheme.loss)
+                                            .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
                                     }
                                 }
                                 .frame(width: scrollCellWidth, height: assetRowHeight)
@@ -1251,6 +1565,11 @@ struct PortfolioFlowsView: View {
                             Text(row.overallNetFlow.formattedCompact)
                                 .font(.caption).fontWeight(.bold)
                                 .foregroundStyle(row.overallNetFlow >= 0 ? AppTheme.profit : AppTheme.loss)
+                            if row.overallRebalanced > 0 {
+                                Text("R: \(row.overallRebalanced.formattedCompact)")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(Color.purple)
+                            }
                             Text("\(row.overallBuyCount)B/\(row.overallSellCount)S")
                                 .font(.system(size: 8, weight: .bold))
                                 .foregroundStyle(row.overallSellCount == 0 ? AppTheme.profit : Color.orange)
@@ -1263,6 +1582,11 @@ struct PortfolioFlowsView: View {
                                 Text(assetRow.overallNetFlow.formattedCompact)
                                     .font(.caption).fontWeight(.semibold)
                                     .foregroundStyle(assetRow.overallNetFlow >= 0 ? AppTheme.profit : AppTheme.loss)
+                                if assetRow.overallRebalanced > 0 {
+                                    Text("R: \(assetRow.overallRebalanced.formattedCompact)")
+                                        .font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(Color.purple)
+                                }
                                 Text("\(assetRow.overallBuyCount)B/\(assetRow.overallSellCount)S")
                                     .font(.system(size: 8, weight: .semibold))
                                     .foregroundStyle(assetRow.overallSellCount == 0 ? AppTheme.profit : Color.orange)
