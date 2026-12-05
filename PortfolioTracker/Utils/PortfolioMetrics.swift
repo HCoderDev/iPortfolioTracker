@@ -76,6 +76,9 @@ enum PortfolioMetrics {
     }
     
     static func totalUnits(for asset: Asset, asOf date: Date? = nil) -> Double {
+        if isSoldOff(asset, asOf: date) {
+            return 0.0
+        }
         if asset.holdingType.isNonUnitized {
             return 1.0
         }
@@ -89,7 +92,34 @@ enum PortfolioMetrics {
         }
         let txs = date != nil ? asset.transactions.filter { $0.date <= date! } : asset.transactions
         if asset.holdingType.isNonUnitized {
-            return txs.contains(where: { $0.config.closesAsset })
+            if txs.contains(where: { 
+                $0.config.closesAsset || 
+                $0.type == .sell || 
+                $0.rawType.uppercased() == "SELL" || 
+                $0.rawType.uppercased() == "MATURITY" || 
+                $0.rawType.uppercased() == "SURRENDER" || 
+                $0.rawType.uppercased() == "CLOSURE" 
+            }) {
+                return true
+            }
+            let hasOutflow = txs.contains { $0.config.cashDirection == .outflow || $0.type == .buy }
+            let hasInflow = txs.contains { $0.config.cashDirection == .inflow || $0.type == .sell }
+            if hasOutflow && hasInflow {
+                let txBalance = txs.reduce(0.0) { sum, tx in
+                    let cfg = tx.config
+                    guard cfg.affectsAssetValue else { return sum }
+                    if cfg.cashDirection == .outflow || cfg.cashDirection == .internalAccrual {
+                        return sum + tx.amount
+                    } else if cfg.cashDirection == .inflow {
+                        return sum - tx.amount
+                    }
+                    return sum
+                }
+                if txBalance <= 0.0001 {
+                    return true
+                }
+            }
+            return false
         }
         let remainingUnits = totalUnits(for: txs)
         return abs(remainingUnits) <= 0.000001 && txs.contains(where: { $0.type == .buy })
@@ -106,19 +136,22 @@ enum PortfolioMetrics {
         }
         let txs = date != nil ? asset.transactions.filter { $0.date <= date! } : asset.transactions
         if asset.holdingType.isNonUnitized {
-            let txInvested = txs.reduce(0.0) { sum, tx in
-                let cfg = tx.config
-                guard cfg.affectsInvestedAmount else { return sum }
-                if cfg.cashDirection == .outflow {
-                    return sum + tx.amount
-                } else if cfg.cashDirection == .inflow {
-                    return sum - tx.amount
+            let investedAffectingTxs = txs.filter { $0.config.affectsInvestedAmount }
+            if !investedAffectingTxs.isEmpty {
+                let txInvested = investedAffectingTxs.reduce(0.0) { sum, tx in
+                    let cfg = tx.config
+                    if cfg.cashDirection == .outflow {
+                        return sum + tx.amount
+                    } else if cfg.cashDirection == .inflow {
+                        return sum - tx.amount
+                    }
+                    return sum
                 }
-                return sum
-            }
-            
-            if txInvested > 0 {
-                return txInvested
+                if txInvested > 0 {
+                    return txInvested
+                } else {
+                    return 0.0
+                }
             }
             if asset.principalAmount > 0 {
                 return asset.principalAmount
@@ -158,18 +191,22 @@ enum PortfolioMetrics {
         }
         let txs = date != nil ? asset.transactions.filter { $0.date <= date! } : asset.transactions
         if asset.holdingType.isNonUnitized {
-            let txBalance = txs.reduce(0.0) { sum, tx in
-                let cfg = tx.config
-                guard cfg.affectsAssetValue else { return sum }
-                if cfg.cashDirection == .outflow || cfg.cashDirection == .internalAccrual {
-                    return sum + tx.amount
-                } else if cfg.cashDirection == .inflow {
-                    return sum - tx.amount
+            let valueAffectingTxs = txs.filter { $0.config.affectsAssetValue }
+            if !valueAffectingTxs.isEmpty {
+                let txBalance = valueAffectingTxs.reduce(0.0) { sum, tx in
+                    let cfg = tx.config
+                    if cfg.cashDirection == .outflow || cfg.cashDirection == .internalAccrual {
+                        return sum + tx.amount
+                    } else if cfg.cashDirection == .inflow {
+                        return sum - tx.amount
+                    }
+                    return sum
                 }
-                return sum
-            }
-            if txBalance > 0 {
-                return max(txBalance, asset.currentPrice)
+                if txBalance > 0 {
+                    return max(txBalance, asset.currentPrice)
+                } else {
+                    return 0.0
+                }
             }
             if asset.currentPrice > 0 {
                 return asset.currentPrice

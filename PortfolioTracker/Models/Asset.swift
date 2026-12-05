@@ -184,7 +184,23 @@ final class Asset {
     
     var holdingType: HoldingType {
         get {
-            HoldingType(rawValue: holdingTypeRaw ?? "investment") ?? .investment
+            if let raw = holdingTypeRaw, let type = HoldingType(rawValue: raw), type != .investment {
+                return type
+            }
+            if let catName = category?.name.lowercased() {
+                if catName.contains("post office") || catName.contains("ppf") || catName.contains("nsc") {
+                    return .postOffice
+                } else if catName.contains("bank") {
+                    return .bankBalance
+                } else if catName.contains("fd") || catName.contains("fixed deposit") || catName.contains("rd") {
+                    return .fixedDeposit
+                } else if catName.contains("lic") || catName.contains("insurance") || catName.contains("annuity") {
+                    return .insuranceAnnuity
+                } else if catName.contains("epf") || catName.contains("provident") || catName.contains("retirement") {
+                    return .epf
+                }
+            }
+            return HoldingType(rawValue: holdingTypeRaw ?? "investment") ?? .investment
         }
         set {
             holdingTypeRaw = newValue.rawValue

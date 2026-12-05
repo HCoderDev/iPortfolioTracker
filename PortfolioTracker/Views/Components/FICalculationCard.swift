@@ -135,14 +135,18 @@ struct FICalculationCard: View {
                 .frame(height: 10)
                 
                 HStack {
-                    Text("Current: ₹\(currentNetWorth.formattedComma)")
+                    Text("Current: ₹\(currentNetWorth.formattedCompact(currencyCode: "INR"))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     Spacer()
                     let remaining = max(0, result.targetGoal - currentNetWorth)
-                    Text("Remaining: ₹\(remaining.formattedComma)")
+                    Text("Remaining: ₹\(remaining.formattedCompact(currencyCode: "INR"))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
             .padding(12)
@@ -206,7 +210,7 @@ struct FICalculationCard: View {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                 FIStatTile(
                     title: "Monthly SIP",
-                    value: "₹\(result.monthlySIP.formattedComma)",
+                    value: "₹\(result.monthlySIP.formattedCompact(currencyCode: "INR"))",
                     subtitle: "Current Contribution",
                     icon: "arrow.up.forward.square.fill"
                 )
@@ -221,7 +225,7 @@ struct FICalculationCard: View {
                 FIStatTile(
                     title: "Passive Income (4% SWR)",
                     value: "₹\((result.annualPassiveIncomeAtFI / 100_000).formatted1) Lakh/yr",
-                    subtitle: "₹\((result.monthlyPassiveIncomeAtFI).formattedComma)/mo",
+                    subtitle: "₹\((result.monthlyPassiveIncomeAtFI).formattedCompact(currencyCode: "INR"))/mo",
                     icon: "indianrupeesign.circle.fill"
                 )
                 
@@ -265,7 +269,7 @@ struct FICalculationCard: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(milestone.label)
                                         .font(.system(size: 13, weight: .semibold))
-                                    Text("Goal: ₹\(milestone.targetAmount.formattedComma)")
+                                    Text("Goal: ₹\(milestone.targetAmount.formattedCompact(currencyCode: "INR"))")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -326,9 +330,13 @@ struct FIStatTile: View {
                     .foregroundStyle(.secondary)
                 Text(value)
                     .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .foregroundStyle(.primary)
                 Text(subtitle)
                     .font(.system(size: 9))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .foregroundStyle(.tertiary)
             }
         }

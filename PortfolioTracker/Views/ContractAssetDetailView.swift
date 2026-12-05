@@ -382,8 +382,10 @@ struct ContractAssetDetailView: View {
                         Text(isClosed ? "Current Active Valuation" : "Current Account Valuation")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("\(currencySymbol)\(formattedVal(totalBalance))")
+                        Text("\(currencySymbol)\(formattedAmountVal(totalBalance))")
                             .font(.system(size: 30, weight: .bold, design: .rounded))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                             .foregroundStyle(isClosed ? .secondary : AppTheme.accent)
                     }
                     Spacer()
@@ -426,18 +428,22 @@ struct ContractAssetDetailView: View {
                         Text(isClosed ? "Active Invested Capital" : "Capital Invested")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        Text("\(currencySymbol)\(formattedVal(capitalInvested))")
+                        Text("\(currencySymbol)\(formattedAmountVal(capitalInvested))")
                             .font(.subheadline)
                             .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
                         Text("Total Interest / Returns")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        Text("+\(currencySymbol)\(formattedVal(totalInterestEarned))")
+                        Text("+\(currencySymbol)\(formattedAmountVal(totalInterestEarned))")
                             .font(.subheadline)
                             .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(AppTheme.gain)
                     }
                 }
@@ -625,9 +631,11 @@ struct ContractAssetDetailView: View {
                         Text("Lifetime Invested")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("\(currencySymbol)\(formattedVal(lifetimeInvested))")
+                        Text("\(currencySymbol)\(formattedAmountVal(lifetimeInvested))")
                             .font(.title3)
                             .fontWeight(.bold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(.primary)
                         Text("Total Capital Invested")
                             .font(.caption2)
@@ -641,9 +649,11 @@ struct ContractAssetDetailView: View {
                         Text("Lifetime Retrieved")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("\(currencySymbol)\(formattedVal(lifetimeRetrieved))")
+                        Text("\(currencySymbol)\(formattedAmountVal(lifetimeRetrieved))")
                             .font(.title3)
                             .fontWeight(.bold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(AppTheme.gain)
                         Text("Payouts / Returns")
                             .font(.caption2)
@@ -657,9 +667,11 @@ struct ContractAssetDetailView: View {
                         Text("Lifetime Dividends / Interest")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("\(currencySymbol)\(formattedVal(lifetimeDividend))")
+                        Text("\(currencySymbol)\(formattedAmountVal(lifetimeDividend))")
                             .font(.title3)
                             .fontWeight(.bold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(.orange)
                         Text("Payouts Received")
                             .font(.caption2)
@@ -684,9 +696,11 @@ struct ContractAssetDetailView: View {
                             Text("Overall Gain / Loss")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Text("\(totalGainLoss >= 0 ? "+" : "")\(currencySymbol)\(formattedVal(totalGainLoss)) (\(formattedVal(overallGainLossPercentage))%)")
+                            Text("\(totalGainLoss >= 0 ? "+" : "")\(currencySymbol)\(formattedAmountVal(totalGainLoss)) (\(formattedVal(overallGainLossPercentage))%)")
                                 .font(.title3)
                                 .fontWeight(.bold)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                                 .foregroundStyle(totalGainLoss >= 0 ? AppTheme.gain : AppTheme.loss)
                         }
                         Spacer()
@@ -957,5 +971,10 @@ struct ContractAssetDetailView: View {
         formatter.numberStyle = .decimal
         formatter.maximumFractionDigits = 2
         return formatter.string(from: NSNumber(value: num)) ?? String(format: "%.2f", num)
+    }
+    
+    private func formattedAmountVal(_ num: Double) -> String {
+        let activeCode = (displayInINR || categoryCurrencyCode == "INR") ? "INR" : categoryCurrencyCode
+        return num.formattedCompact(currencyCode: activeCode)
     }
 }

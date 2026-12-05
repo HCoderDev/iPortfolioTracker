@@ -412,8 +412,10 @@ struct MarketAssetDetailView: View {
                         Text("Current Valuation")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("\(currencySymbol)\(formattedVal(currentValue))")
+                        Text("\(currencySymbol)\(formattedAmountVal(currentValue))")
                             .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
@@ -422,8 +424,10 @@ struct MarketAssetDetailView: View {
                             .foregroundStyle(.secondary)
                         HStack(spacing: 4) {
                             Image(systemName: unrealizedPnl >= 0 ? "arrow.up.right" : "arrow.down.right")
-                            Text("\(unrealizedPnl >= 0 ? "+" : "")\(currencySymbol)\(formattedVal(unrealizedPnl)) (\(formattedVal(unrealizedPnlPercentage))%)")
+                            Text("\(unrealizedPnl >= 0 ? "+" : "")\(currencySymbol)\(formattedAmountVal(unrealizedPnl)) (\(formattedVal(unrealizedPnlPercentage))%)")
                                 .fontWeight(.bold)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                         }
                         .foregroundStyle(unrealizedPnl >= 0 ? AppTheme.gain : AppTheme.loss)
                     }
@@ -436,9 +440,11 @@ struct MarketAssetDetailView: View {
                         Text("Cost Basis")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        Text("\(currencySymbol)\(formattedVal(investedValue))")
+                        Text("\(currencySymbol)\(formattedAmountVal(investedValue))")
                             .font(.subheadline)
                             .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     Spacer()
                     VStack(alignment: .leading, spacing: 2) {
@@ -448,6 +454,8 @@ struct MarketAssetDetailView: View {
                         Text(formattedVal(totalUnits))
                             .font(.subheadline)
                             .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
@@ -457,6 +465,8 @@ struct MarketAssetDetailView: View {
                         Text("\(currencySymbol)\(formattedVal(avgBuyPrice))")
                             .font(.subheadline)
                             .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                 }
             }
@@ -704,9 +714,11 @@ struct MarketAssetDetailView: View {
                         Text("Lifetime Invested")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("\(currencySymbol)\(formattedVal(lifetimeInvested))")
+                        Text("\(currencySymbol)\(formattedAmountVal(lifetimeInvested))")
                             .font(.title3)
                             .fontWeight(.bold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(.primary)
                         Text("Total Capital Invested")
                             .font(.caption2)
@@ -720,9 +732,11 @@ struct MarketAssetDetailView: View {
                         Text("Lifetime Retrieved")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("\(currencySymbol)\(formattedVal(lifetimeRetrieved))")
+                        Text("\(currencySymbol)\(formattedAmountVal(lifetimeRetrieved))")
                             .font(.title3)
                             .fontWeight(.bold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(AppTheme.gain)
                         Text("Sales & Dividends")
                             .font(.caption2)
@@ -736,9 +750,11 @@ struct MarketAssetDetailView: View {
                         Text("Lifetime Dividends")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("\(currencySymbol)\(formattedVal(lifetimeDividend))")
+                        Text("\(currencySymbol)\(formattedAmountVal(lifetimeDividend))")
                             .font(.title3)
                             .fontWeight(.bold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(.orange)
                         Text("Dividend Payouts Received")
                             .font(.caption2)
@@ -763,9 +779,11 @@ struct MarketAssetDetailView: View {
                             Text("Overall Gain / Loss")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Text("\(totalGainLoss >= 0 ? "+" : "")\(currencySymbol)\(formattedVal(totalGainLoss)) (\(formattedVal(overallGainLossPercentage))%)")
+                            Text("\(totalGainLoss >= 0 ? "+" : "")\(currencySymbol)\(formattedAmountVal(totalGainLoss)) (\(formattedVal(overallGainLossPercentage))%)")
                                 .font(.title3)
                                 .fontWeight(.bold)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                                 .foregroundStyle(totalGainLoss >= 0 ? AppTheme.gain : AppTheme.loss)
                         }
                         Spacer()
@@ -809,9 +827,11 @@ struct MarketAssetDetailView: View {
                             Text("Realized Gain/Loss")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                            Text("\(realizedPnl >= 0 ? "+" : "")\(currencySymbol)\(formattedVal(realizedPnl))")
+                            Text("\(realizedPnl >= 0 ? "+" : "")\(currencySymbol)\(formattedAmountVal(realizedPnl))")
                                 .font(.subheadline)
                                 .fontWeight(.semibold)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                                 .foregroundStyle(realizedPnl >= 0 ? AppTheme.gain : AppTheme.loss)
                         }
                         Spacer()
@@ -819,9 +839,11 @@ struct MarketAssetDetailView: View {
                             Text("Unrealized Gain/Loss")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                            Text("\(unrealizedPnl >= 0 ? "+" : "")\(currencySymbol)\(formattedVal(unrealizedPnl))")
+                            Text("\(unrealizedPnl >= 0 ? "+" : "")\(currencySymbol)\(formattedAmountVal(unrealizedPnl))")
                                 .font(.subheadline)
                                 .fontWeight(.semibold)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                                 .foregroundStyle(unrealizedPnl >= 0 ? AppTheme.gain : AppTheme.loss)
                         }
                     }
@@ -1708,6 +1730,11 @@ struct MarketAssetDetailView: View {
         formatter.numberStyle = .decimal
         formatter.maximumFractionDigits = 2
         return formatter.string(from: NSNumber(value: num)) ?? String(format: "%.2f", num)
+    }
+    
+    private func formattedAmountVal(_ num: Double) -> String {
+        let activeCode = (displayInINR || categoryCurrencyCode == "INR") ? "INR" : categoryCurrencyCode
+        return num.formattedCompact(currencyCode: activeCode)
     }
     
     private func handleFetchCmpTapped() {

@@ -48,7 +48,7 @@ final class TransactionTypeRegistry {
                 affectsInvestedAmount: true,
                 affectsAssetValue: true,
                 affectsProfit: true,
-                closesAsset: (cleanType == "MATURITY" || cleanType == "SURRENDER"),
+                closesAsset: (cleanType == "MATURITY" || cleanType == "SURRENDER" || (actualHolding.isNonUnitized && cleanType == "SELL")),
                 isUnitBased: !actualHolding.isNonUnitized
             )
         case "DIVIDEND", "INTEREST", "COUPON", "BONUS", "SURVIVAL_BENEFIT":
@@ -365,6 +365,19 @@ final class TransactionTypeRegistry {
                     closesAsset: false,
                     isUnitBased: false,
                     notesPrompt: "Eligible withdrawal"
+                ),
+                TransactionTypeConfig(
+                    id: "po_sell",
+                    rawType: "SELL",
+                    displayName: "Scheme Closure / Maturity",
+                    iconName: "flag.fill",
+                    cashDirection: .inflow,
+                    affectsInvestedAmount: true,
+                    affectsAssetValue: true,
+                    affectsProfit: true,
+                    closesAsset: true,
+                    isUnitBased: false,
+                    notesPrompt: "Closure / Payout amount"
                 ),
                 TransactionTypeConfig(
                     id: "po_maturity",

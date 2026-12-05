@@ -217,6 +217,8 @@ struct HoldingAgeDistributionCard: View {
                         Text(formatCurrencyText(totalValue))
                             .font(.title2)
                             .fontWeight(.bold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(.primary)
                         
                         Spacer()
@@ -224,6 +226,8 @@ struct HoldingAgeDistributionCard: View {
                         Text("\(formatUnitsText(totalUnits)) units")
                             .font(.subheadline)
                             .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -248,6 +252,8 @@ struct HoldingAgeDistributionCard: View {
                             Text(formatCurrencyText(longTermValue))
                                 .font(.title3)
                                 .fontWeight(.bold)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                                 .foregroundStyle(AppTheme.accent)
                         }
                         

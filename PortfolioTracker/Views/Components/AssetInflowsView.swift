@@ -167,6 +167,8 @@ struct AssetInflowsView: View {
                             .font(.headline)
                             .fontWeight(.bold)
                             .foregroundStyle(AppTheme.accent)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     
@@ -184,6 +186,8 @@ struct AssetInflowsView: View {
                                 .font(.headline)
                                 .fontWeight(.bold)
                                 .foregroundStyle(.purple)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                         }
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
@@ -196,6 +200,8 @@ struct AssetInflowsView: View {
                             .font(.headline)
                             .fontWeight(.bold)
                             .foregroundStyle(AppTheme.loss)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
@@ -211,6 +217,8 @@ struct AssetInflowsView: View {
                         .font(.headline)
                         .fontWeight(.bold)
                         .foregroundStyle(summary.netFlow >= 0 ? AppTheme.accent : AppTheme.loss)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                 }
             }
             .padding()
@@ -268,6 +276,8 @@ struct AssetInflowsView: View {
                                     Text("\(currencySymbol)\(formattedVal(displayAmount))")
                                         .font(.callout)
                                         .fontWeight(.semibold)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                     if isSell {
                                         Text(tx.isCapitalReinvested ? "Rebalanced (Excluded from Buy Inflows)" : "Cashed Out")
                                             .font(.caption2)
@@ -329,9 +339,7 @@ struct AssetInflowsView: View {
     }
     
     private func formattedVal(_ num: Double) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.maximumFractionDigits = 2
-        return formatter.string(from: NSNumber(value: num)) ?? String(format: "%.2f", num)
+        let activeCode = (displayInINR || asset.category?.currencyCode == "INR") ? "INR" : (asset.category?.currencyCode ?? "INR")
+        return num.formattedCompact(currencyCode: activeCode)
     }
 }

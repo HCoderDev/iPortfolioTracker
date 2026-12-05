@@ -80,6 +80,7 @@ struct GainLossBadge: View {
     let value: Double
     let percentage: Double?
     var isCompact: Bool = false
+    var currencyCode: String = "INR"
     
     private var isPositive: Bool { value >= 0 }
     
@@ -92,6 +93,8 @@ struct GainLossBadge: View {
             Text(formattedText)
                 .font(.system(size: isCompact ? 11 : 12, weight: .semibold, design: .rounded))
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
         .foregroundStyle(isPositive ? AppTheme.profit : AppTheme.loss)
         .padding(.horizontal, isCompact ? 6 : 8)
@@ -104,10 +107,13 @@ struct GainLossBadge: View {
     
     private var formattedText: String {
         let prefix = isPositive ? "+" : ""
+        let clean = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let isINR = clean.isEmpty || clean == "INR" || clean == "₹" || clean == "RS" || clean == "RS." || clean == "RUPEES" || clean == "RUPEE"
+        let symbol = isINR ? "₹" : (clean == "USD" ? "$" : "\(clean) ")
         if let pct = percentage {
             return "\(prefix)\(pct.formatted2)%"
         } else {
-            return "\(prefix)₹\(abs(value).formattedComma)"
+            return "\(prefix)\(symbol)\(abs(value).formattedCompact(currencyCode: isINR ? "INR" : currencyCode))"
         }
     }
 }
@@ -162,49 +168,76 @@ extension Double {
     }
     
     var formattedCompact: String {
-        formattedCompactChart(currencyCode: "INR")
+        formattedCompact(currencyCode: "INR")
     }
     
-    func formattedCompactChart(currencyCode: String = "INR") -> String {
-        if self == 0 { return "0" }
+    func formattedCompact(currencyCode: String = "INR") -> String {
+        if self == 0 { return "0.00" }
         let sign = self < 0 ? "-" : ""
         let absVal = abs(self)
         
-        let isINR = currencyCode.uppercased() == "INR" || currencyCode.isEmpty
+        let clean = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let isINR = clean.isEmpty || clean == "INR" || clean == "₹" || clean == "RS" || clean == "RS." || clean == "RUPEES" || clean == "RUPEE"
+        
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
         
         if isINR {
             if absVal >= 10_000_000 { // 1 Crore (10 Million)
                 let val = absVal / 10_000_000
-                let formatted = val.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f", val) : String(format: "%.1f", val)
+                let formatted = formatter.string(from: NSNumber(value: val)) ?? String(format: "%.2f", val)
                 return "\(sign)\(formatted) Cr"
             } else if absVal >= 100_000 { // 1 Lakh (100 Thousand)
                 let val = absVal / 100_000
-                let formatted = val.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f", val) : String(format: "%.1f", val)
+                let formatted = formatter.string(from: NSNumber(value: val)) ?? String(format: "%.2f", val)
                 return "\(sign)\(formatted) L"
             } else if absVal >= 1_000 { // 1 Thousand
                 let val = absVal / 1_000
-                let formatted = val.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f", val) : String(format: "%.1f", val)
+                let formatted = formatter.string(from: NSNumber(value: val)) ?? String(format: "%.2f", val)
                 return "\(sign)\(formatted) K"
             } else {
-                return "\(sign)\(String(format: "%.0f", absVal))"
+                let formatted = formatter.string(from: NSNumber(value: absVal)) ?? String(format: "%.2f", absVal)
+                return "\(sign)\(formatted)"
             }
         } else {
-            if absVal >= 1_000_000_000 {
+            if absVal >= 1_000_000_000 { // 1 Billion
                 let val = absVal / 1_000_000_000
-                let formatted = val.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f", val) : String(format: "%.1f", val)
-                return "\(sign)\(formatted)B"
-            } else if absVal >= 1_000_000 {
+                let formatted = formatter.string(from: NSNumber(value: val)) ?? String(format: "%.2f", val)
+                return "\(sign)\(formatted) B"
+            } else if absVal >= 1_000_000 { // 1 Million
                 let val = absVal / 1_000_000
-                let formatted = val.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f", val) : String(format: "%.1f", val)
-                return "\(sign)\(formatted)M"
-            } else if absVal >= 1_000 {
+                let formatted = formatter.string(from: NSNumber(value: val)) ?? String(format: "%.2f", val)
+                return "\(sign)\(formatted) M"
+            } else if absVal >= 1_000 { // 1 Thousand
                 let val = absVal / 1_000
-                let formatted = val.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f", val) : String(format: "%.1f", val)
-                return "\(sign)\(formatted)K"
+                let formatted = formatter.string(from: NSNumber(value: val)) ?? String(format: "%.2f", val)
+                return "\(sign)\(formatted) K"
             } else {
-                return "\(sign)\(String(format: "%.0f", absVal))"
+                let formatted = formatter.string(from: NSNumber(value: absVal)) ?? String(format: "%.2f", absVal)
+                return "\(sign)\(formatted)"
             }
         }
+    }
+    
+    func formattedCompactChart(currencyCode: String = "INR") -> String {
+        formattedCompact(currencyCode: currencyCode)
+    }
+    
+    func formattedCurrencyCompact(currencyCode: String = "INR", symbol: String? = nil) -> String {
+        let clean = currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let isINR = clean.isEmpty || clean == "INR" || clean == "₹" || clean == "RS" || clean == "RS." || clean == "RUPEES" || clean == "RUPEE"
+        let sym: String = {
+            if let symbol { return symbol }
+            return isINR ? "₹" : (clean == "USD" ? "$" : "\(clean) ")
+        }()
+        let compact = self.formattedCompact(currencyCode: currencyCode)
+        if compact.hasPrefix("-") {
+            let dropMinus = String(compact.dropFirst())
+            return "-\(sym)\(dropMinus)"
+        }
+        return "\(sym)\(compact)"
     }
 }
 

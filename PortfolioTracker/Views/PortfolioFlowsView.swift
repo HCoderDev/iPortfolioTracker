@@ -71,7 +71,7 @@ struct PortfolioFlowsView: View {
     
     private var unclassifiedSellTransactions: [AssetTransaction] {
         transactions.filter { tx in
-            (tx.type == .sell || tx.isSellOrWithdrawal) && tx.isReinvested == nil
+            (tx.type == .sell || tx.isSellOrWithdrawal) && tx.type != .dividend && !tx.rawType.uppercased().contains("DIVIDEND") && tx.isReinvested == nil
         }.sorted(by: { $0.date > $1.date })
     }
     
@@ -478,7 +478,7 @@ struct PortfolioFlowsView: View {
             }
         }
         
-        let unclassifiedCount = filteredTransactions.filter { ($0.type == .sell || $0.isSellOrWithdrawal) && $0.isReinvested == nil }.count
+        let unclassifiedCount = filteredTransactions.filter { ($0.type == .sell || $0.isSellOrWithdrawal) && $0.type != .dividend && !$0.rawType.uppercased().contains("DIVIDEND") && $0.isReinvested == nil }.count
         
         for category in categories {
             var categoryInvested = 0.0
@@ -591,7 +591,7 @@ struct PortfolioFlowsView: View {
             }
         }
         
-        let totalNewInflow = max(0.0, totalInvested - totalRebalanced)
+        let totalNewInflow = categoryFlows.reduce(0.0) { $0 + $1.newInvested }
         let totalNetFlow = totalNewInflow - totalWithdrawn
         
         return (
@@ -830,10 +830,12 @@ struct PortfolioFlowsView: View {
                             Text("New Inflows")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Text("\(currencyPrefix)\(data.totalNewInflow.formattedComma)")
+                            Text("\(currencyPrefix)\(data.totalNewInflow.formattedCompact(currencyCode: displayInINR ? "INR" : "USD"))")
                                 .font(.system(size: 20, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(AppTheme.accent)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.65)
                         }
                         Spacer()
                         if data.totalRebalanced > 0 {
@@ -846,10 +848,12 @@ struct PortfolioFlowsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.purple)
                                 
-                                Text("\(currencyPrefix)\(data.totalRebalanced.formattedComma)")
+                                Text("\(currencyPrefix)\(data.totalRebalanced.formattedCompact(currencyCode: displayInINR ? "INR" : "USD"))")
                                     .font(.system(size: 20, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(.purple)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.65)
                             }
                             Spacer()
                         }
@@ -857,10 +861,12 @@ struct PortfolioFlowsView: View {
                             Text("Total Withdrawn")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Text("\(currencyPrefix)\(data.totalWithdrawn.formattedComma)")
+                            Text("\(currencyPrefix)\(data.totalWithdrawn.formattedCompact(currencyCode: displayInINR ? "INR" : "USD"))")
                                 .font(.system(size: 20, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(AppTheme.loss)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.65)
                         }
                     }
                     
@@ -1054,13 +1060,16 @@ struct PortfolioFlowsView: View {
                                                     Text("New Inflows")
                                                         .font(.caption2)
                                                         .foregroundStyle(.secondary)
-                                                    Text(catFlow.newInvested.formattedComma)
+                                                    Text(catFlow.newInvested.formattedCompact(currencyCode: displayInINR ? "INR" : catFlow.category.currencyCode))
                                                         .font(.subheadline)
                                                         .fontWeight(.semibold)
                                                         .foregroundStyle(AppTheme.accent)
+                                                        .lineLimit(1)
+                                                        .minimumScaleFactor(0.7)
                                                     Text("\(catFlow.buyCount) Buy Txs")
                                                         .font(.system(size: 9, weight: .bold))
                                                         .foregroundStyle(AppTheme.profit)
+                                                        .lineLimit(1)
                                                 }
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                                 
@@ -1073,13 +1082,16 @@ struct PortfolioFlowsView: View {
                                                     .font(.caption2)
                                                     .foregroundStyle(catFlow.rebalanced > 0 ? Color.purple : .secondary)
                                                     
-                                                    Text(catFlow.rebalanced > 0 ? catFlow.rebalanced.formattedComma : "-")
+                                                    Text(catFlow.rebalanced > 0 ? catFlow.rebalanced.formattedCompact(currencyCode: displayInINR ? "INR" : catFlow.category.currencyCode) : "-")
                                                         .font(.subheadline)
                                                         .fontWeight(.semibold)
                                                         .foregroundStyle(catFlow.rebalanced > 0 ? Color.purple : .secondary)
+                                                        .lineLimit(1)
+                                                        .minimumScaleFactor(0.7)
                                                     Text("\(catFlow.rebalancedSellCount) Rebal Sells")
                                                         .font(.system(size: 9, weight: .bold))
                                                         .foregroundStyle(catFlow.rebalancedSellCount > 0 ? Color.purple : .secondary)
+                                                        .lineLimit(1)
                                                 }
                                                 .frame(maxWidth: .infinity, alignment: .center)
                                                 
@@ -1087,13 +1099,16 @@ struct PortfolioFlowsView: View {
                                                     Text("Withdrawn")
                                                         .font(.caption2)
                                                         .foregroundStyle(.secondary)
-                                                    Text(catFlow.withdrawn.formattedComma)
+                                                    Text(catFlow.withdrawn.formattedCompact(currencyCode: displayInINR ? "INR" : catFlow.category.currencyCode))
                                                         .font(.subheadline)
                                                         .fontWeight(.semibold)
                                                         .foregroundStyle(catFlow.withdrawn > 0 ? AppTheme.loss : .secondary)
+                                                        .lineLimit(1)
+                                                        .minimumScaleFactor(0.7)
                                                     Text("\(catFlow.sellCount - catFlow.rebalancedSellCount) Cashed Out")
                                                         .font(.system(size: 9, weight: .bold))
                                                         .foregroundStyle((catFlow.sellCount - catFlow.rebalancedSellCount) == 0 ? .secondary : AppTheme.loss)
+                                                        .lineLimit(1)
                                                 }
                                                 .frame(maxWidth: .infinity, alignment: .trailing)
                                             }
@@ -1139,35 +1154,46 @@ struct PortfolioFlowsView: View {
                                                     .frame(maxWidth: .infinity, alignment: .leading)
                                                     
                                                     VStack(alignment: .trailing, spacing: 2) {
-                                                        Text(assetFlow.newInvested > 0 ? assetFlow.newInvested.formattedComma : "-")
+                                                        Text(assetFlow.newInvested > 0 ? assetFlow.newInvested.formattedCompact(currencyCode: displayInINR ? "INR" : catFlow.category.currencyCode) : "-")
                                                             .font(.caption).foregroundStyle(assetFlow.newInvested > 0 ? AppTheme.accent : .secondary)
+                                                            .lineLimit(1)
+                                                            .minimumScaleFactor(0.7)
                                                         Text("\(assetFlow.buyCount)B")
                                                             .font(.system(size: 9, weight: .bold)).foregroundStyle(AppTheme.profit)
+                                                            .lineLimit(1)
                                                     }
                                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                                     
                                                     VStack(alignment: .trailing, spacing: 2) {
-                                                        Text(assetFlow.rebalanced > 0 ? assetFlow.rebalanced.formattedComma : "-")
+                                                        Text(assetFlow.rebalanced > 0 ? assetFlow.rebalanced.formattedCompact(currencyCode: displayInINR ? "INR" : catFlow.category.currencyCode) : "-")
                                                             .font(.caption).foregroundStyle(assetFlow.rebalanced > 0 ? Color.purple : .secondary)
+                                                            .lineLimit(1)
+                                                            .minimumScaleFactor(0.7)
                                                         if assetFlow.rebalancedSellCount > 0 {
                                                             Text("\(assetFlow.rebalancedSellCount)R")
-                                                                .font(.system(size: 9, weight: .bold)).foregroundStyle(Color.purple)
+                                                                 .font(.system(size: 9, weight: .bold)).foregroundStyle(Color.purple)
+                                                                .lineLimit(1)
                                                         }
                                                     }
                                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                                     
                                                     VStack(alignment: .trailing, spacing: 2) {
-                                                        Text(assetFlow.withdrawn > 0 ? assetFlow.withdrawn.formattedComma : "-")
+                                                        Text(assetFlow.withdrawn > 0 ? assetFlow.withdrawn.formattedCompact(currencyCode: displayInINR ? "INR" : catFlow.category.currencyCode) : "-")
                                                             .font(.caption).foregroundStyle(.secondary)
+                                                            .lineLimit(1)
+                                                            .minimumScaleFactor(0.7)
                                                         Text("\(assetFlow.sellCount - assetFlow.rebalancedSellCount)S")
                                                             .font(.system(size: 9, weight: .bold)).foregroundStyle((assetFlow.sellCount - assetFlow.rebalancedSellCount) == 0 ? .secondary : AppTheme.loss)
+                                                            .lineLimit(1)
                                                     }
                                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                                     
                                                     VStack(alignment: .trailing, spacing: 2) {
-                                                        Text(abs(assetFlow.netFlow).formattedComma)
+                                                        Text(abs(assetFlow.netFlow).formattedCompact(currencyCode: displayInINR ? "INR" : catFlow.category.currencyCode))
                                                             .font(.caption).fontWeight(.bold)
                                                             .foregroundStyle(assetFlow.netFlow == 0 ? .secondary : (assetFlow.netFlow > 0 ? AppTheme.profit : AppTheme.loss))
+                                                            .lineLimit(1)
+                                                            .minimumScaleFactor(0.7)
                                                     }
                                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                                 }
@@ -1294,17 +1320,22 @@ struct PortfolioFlowsView: View {
                                 Text(val > 0 ? val.formattedCompact : (rebal > 0 ? "-" : "-"))
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(val > 0 ? Color.primary : Color.gray)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                                 
                                 if rebal > 0 {
                                     Text("R: \(rebal.formattedCompact)")
                                         .font(.system(size: 8, weight: .bold))
                                         .foregroundStyle(Color.purple)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
                                 }
                                 
                                 if counts.buy > 0 || counts.sell > 0 {
                                     Text("\(counts.buy)B/\(counts.sell)S")
                                         .font(.system(size: 8, weight: .semibold))
                                         .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
+                                        .lineLimit(1)
                                 }
                             }
                             .frame(width: scrollCellWidth, height: categoryRowHeight)
@@ -1323,17 +1354,22 @@ struct PortfolioFlowsView: View {
                                     Text(val > 0 ? val.formattedCompact : (rebal > 0 ? "-" : "-"))
                                         .font(.system(size: 10))
                                         .foregroundStyle(val > 0 ? Color.primary : Color.gray)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
                                     
                                     if rebal > 0 {
                                         Text("R: \(rebal.formattedCompact)")
                                             .font(.system(size: 8, weight: .bold))
                                             .foregroundStyle(Color.purple)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.75)
                                     }
                                     
                                     if counts.buy > 0 || counts.sell > 0 {
                                         Text("\(counts.buy)B/\(counts.sell)S")
                                             .font(.system(size: 8, weight: .semibold))
                                             .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
+                                            .lineLimit(1)
                                     }
                                 }
                                 .frame(width: scrollCellWidth, height: assetRowHeight)
@@ -1366,14 +1402,19 @@ struct PortfolioFlowsView: View {
                         VStack(spacing: 1) {
                             Text(row.yearTotal.formattedCompact)
                                 .font(.caption).fontWeight(.bold).foregroundStyle(AppTheme.accent)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                             if row.yearRebalancedTotal > 0 {
                                 Text("R: \(row.yearRebalancedTotal.formattedCompact)")
                                     .font(.system(size: 8, weight: .bold))
                                     .foregroundStyle(Color.purple)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                             }
                             Text("\(row.yearBuyCount)B/\(row.yearSellCount)S")
                                 .font(.system(size: 8, weight: .bold))
                                 .foregroundStyle(row.yearSellCount == 0 ? AppTheme.profit : Color.orange)
+                                .lineLimit(1)
                         }
                         .frame(width: rightColumnWidth, height: categoryRowHeight)
                         .background(Color(.systemGray6))
@@ -1382,14 +1423,19 @@ struct PortfolioFlowsView: View {
                             VStack(spacing: 1) {
                                 Text(assetRow.yearTotal.formattedCompact)
                                     .font(.caption).fontWeight(.semibold).foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                                 if assetRow.yearRebalancedTotal > 0 {
                                     Text("R: \(assetRow.yearRebalancedTotal.formattedCompact)")
                                         .font(.system(size: 8, weight: .bold))
                                         .foregroundStyle(Color.purple)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
                                 }
                                 Text("\(assetRow.yearBuyCount)B/\(assetRow.yearSellCount)S")
                                     .font(.system(size: 8, weight: .semibold))
                                     .foregroundStyle(assetRow.yearSellCount == 0 ? AppTheme.profit : Color.orange)
+                                    .lineLimit(1)
                             }
                             .frame(width: rightColumnWidth, height: assetRowHeight)
                             .background(Color(.systemBackground))
@@ -1492,17 +1538,22 @@ struct PortfolioFlowsView: View {
                                 Text(val != 0 ? val.formattedCompact : "-")
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(val == 0 ? Color.gray : (val > 0 ? AppTheme.profit : AppTheme.loss))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                                 
                                 if rebal > 0 {
                                     Text("R: \(rebal.formattedCompact)")
                                         .font(.system(size: 8, weight: .bold))
                                         .foregroundStyle(Color.purple)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
                                 }
                                 
                                 if counts.buy > 0 || counts.sell > 0 {
                                     Text("\(counts.buy)B/\(counts.sell)S")
                                         .font(.system(size: 8, weight: .semibold))
                                         .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
+                                        .lineLimit(1)
                                 }
                             }
                             .frame(width: scrollCellWidth, height: categoryRowHeight)
@@ -1521,17 +1572,22 @@ struct PortfolioFlowsView: View {
                                     Text(val != 0 ? val.formattedCompact : "-")
                                         .font(.system(size: 10))
                                         .foregroundStyle(val == 0 ? Color.gray : (val > 0 ? AppTheme.profit : AppTheme.loss))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
                                     
                                     if rebal > 0 {
                                         Text("R: \(rebal.formattedCompact)")
                                             .font(.system(size: 8, weight: .bold))
                                             .foregroundStyle(Color.purple)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.75)
                                     }
                                     
                                     if counts.buy > 0 || counts.sell > 0 {
                                         Text("\(counts.buy)B/\(counts.sell)S")
                                             .font(.system(size: 8, weight: .semibold))
                                             .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
+                                            .lineLimit(1)
                                     }
                                 }
                                 .frame(width: scrollCellWidth, height: assetRowHeight)
@@ -1565,14 +1621,19 @@ struct PortfolioFlowsView: View {
                             Text(row.overallNetFlow.formattedCompact)
                                 .font(.caption).fontWeight(.bold)
                                 .foregroundStyle(row.overallNetFlow >= 0 ? AppTheme.profit : AppTheme.loss)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                             if row.overallRebalanced > 0 {
                                 Text("R: \(row.overallRebalanced.formattedCompact)")
                                     .font(.system(size: 8, weight: .bold))
                                     .foregroundStyle(Color.purple)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                             }
                             Text("\(row.overallBuyCount)B/\(row.overallSellCount)S")
                                 .font(.system(size: 8, weight: .bold))
                                 .foregroundStyle(row.overallSellCount == 0 ? AppTheme.profit : Color.orange)
+                                .lineLimit(1)
                         }
                         .frame(width: rightColumnWidth, height: categoryRowHeight)
                         .background(Color(.systemGray6))
@@ -1582,14 +1643,19 @@ struct PortfolioFlowsView: View {
                                 Text(assetRow.overallNetFlow.formattedCompact)
                                     .font(.caption).fontWeight(.semibold)
                                     .foregroundStyle(assetRow.overallNetFlow >= 0 ? AppTheme.profit : AppTheme.loss)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                                 if assetRow.overallRebalanced > 0 {
                                     Text("R: \(assetRow.overallRebalanced.formattedCompact)")
                                         .font(.system(size: 8, weight: .bold))
                                         .foregroundStyle(Color.purple)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
                                 }
                                 Text("\(assetRow.overallBuyCount)B/\(assetRow.overallSellCount)S")
                                     .font(.system(size: 8, weight: .semibold))
                                     .foregroundStyle(assetRow.overallSellCount == 0 ? AppTheme.profit : Color.orange)
+                                    .lineLimit(1)
                             }
                             .frame(width: rightColumnWidth, height: assetRowHeight)
                             .background(Color(.systemBackground))

@@ -6,6 +6,51 @@
 import SwiftUI
 import SwiftData
 
+enum AssetSortOption: String, CaseIterable, Identifiable {
+    case investedDesc = "Invested (High to Low)"
+    case investedAsc = "Invested (Low to High)"
+    case nameAsc = "Name (A to Z)"
+    case nameDesc = "Name (Z to A)"
+    case currentValueDesc = "Current Value (High to Low)"
+    case gainLossDesc = "Gain / Loss (High to Low)"
+    case xirrDesc = "Lifetime XIRR (High to Low)"
+    
+    var id: String { rawValue }
+    var title: String { rawValue }
+    
+    var shortLabel: String {
+        switch self {
+        case .nameAsc: return "Name A-Z"
+        case .nameDesc: return "Name Z-A"
+        case .investedDesc: return "Invested ↓"
+        case .investedAsc: return "Invested ↑"
+        case .currentValueDesc: return "Value ↓"
+        case .gainLossDesc: return "Gain/Loss ↓"
+        case .xirrDesc: return "XIRR ↓"
+        }
+    }
+    
+    var systemImage: String {
+        switch self {
+        case .nameAsc: return "arrow.up"
+        case .nameDesc: return "arrow.down"
+        case .investedDesc: return "arrow.down.circle.fill"
+        case .investedAsc: return "arrow.up.circle"
+        case .currentValueDesc: return "chart.line.uptrend.xyaxis.circle.fill"
+        case .gainLossDesc: return "arrow.up.right.circle.fill"
+        case .xirrDesc: return "percent"
+        }
+    }
+}
+
+enum AssetGroupingMode: String, CaseIterable, Identifiable {
+    case subcategory = "By Subcategory"
+    case allAssets = "All Assets"
+    
+    var id: String { rawValue }
+    var title: String { rawValue }
+}
+
 struct CategoryDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
@@ -28,12 +73,78 @@ struct CategoryDetailView: View {
     @State private var showBulkCmpSheet = false
     @State private var showCmpConfigSheet = false
     @State private var showConfigureCmpFirstAlert = false
+    @State private var sortOption: AssetSortOption = .investedDesc
+    @State private var groupingMode: AssetGroupingMode = .subcategory
+    
+    private func sortAssets(_ list: [Asset]) -> [Asset] {
+        let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
+        let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
+        
+        switch sortOption {
+        case .nameAsc:
+            return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .nameDesc:
+            return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedDescending }
+        case .investedDesc:
+            let map = Dictionary(uniqueKeysWithValues: list.map { ($0.persistentModelID, isConversionActive ? PortfolioMetrics.investedValueInINR(for: $0, rate: rate) : PortfolioMetrics.investedValue(for: $0)) })
+            return list.sorted { a, b in
+                let v1 = map[a.persistentModelID] ?? 0.0
+                let v2 = map[b.persistentModelID] ?? 0.0
+                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        case .investedAsc:
+            let map = Dictionary(uniqueKeysWithValues: list.map { ($0.persistentModelID, isConversionActive ? PortfolioMetrics.investedValueInINR(for: $0, rate: rate) : PortfolioMetrics.investedValue(for: $0)) })
+            return list.sorted { a, b in
+                let v1 = map[a.persistentModelID] ?? 0.0
+                let v2 = map[b.persistentModelID] ?? 0.0
+                return v1 != v2 ? v1 < v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        case .currentValueDesc:
+            let map = Dictionary(uniqueKeysWithValues: list.map { ($0.persistentModelID, isConversionActive ? PortfolioMetrics.currentValueInINR(for: $0, rate: rate) : PortfolioMetrics.currentValue(for: $0)) })
+            return list.sorted { a, b in
+                let v1 = map[a.persistentModelID] ?? 0.0
+                let v2 = map[b.persistentModelID] ?? 0.0
+                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        case .gainLossDesc:
+            let map = Dictionary(uniqueKeysWithValues: list.map { asset -> (PersistentIdentifier, Double) in
+                let cur = isConversionActive ? PortfolioMetrics.currentValueInINR(for: asset, rate: rate) : PortfolioMetrics.currentValue(for: asset)
+                let inv = isConversionActive ? PortfolioMetrics.investedValueInINR(for: asset, rate: rate) : PortfolioMetrics.investedValue(for: asset)
+                return (asset.persistentModelID, cur - inv)
+            })
+            return list.sorted { a, b in
+                let v1 = map[a.persistentModelID] ?? 0.0
+                let v2 = map[b.persistentModelID] ?? 0.0
+                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        case .xirrDesc:
+            let map = Dictionary(uniqueKeysWithValues: list.map { asset -> (PersistentIdentifier, Double) in
+                let x = isConversionActive ? PortfolioMetrics.xirrInINR(for: asset, rate: rate, mode: .lifetime) : PortfolioMetrics.xirr(for: asset, mode: .lifetime)
+                return (asset.persistentModelID, x ?? -Double.greatestFiniteMagnitude)
+            })
+            return list.sorted { a, b in
+                let v1 = map[a.persistentModelID] ?? -Double.greatestFiniteMagnitude
+                let v2 = map[b.persistentModelID] ?? -Double.greatestFiniteMagnitude
+                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        }
+    }
+    
+    private var sortedFilteredActiveAssets: [Asset] {
+        sortAssets(filteredActiveAssets)
+    }
+    
+    private var sortedFilteredSoldOffAssets: [Asset] {
+        sortAssets(filteredSoldOffAssets)
+    }
     
     private var assetsBySubCategory: [(subCategory: SubCategory?, assets: [Asset])] {
-        let active = filteredActiveAssets
+        let active = sortedFilteredActiveAssets
+        let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
+        let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
         var groups: [(subCategory: SubCategory?, assets: [Asset])] = []
         
-        let sortedSubs = category.subCategories.sorted(by: { $0.name.localizedCompare($1.name) == .orderedAscending })
+        let sortedSubs = category.subCategories.sorted(by: { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
         for subCat in sortedSubs {
             let subCatAssets = active.filter { $0.subCategory?.persistentModelID == subCat.persistentModelID }
             if !subCatAssets.isEmpty {
@@ -44,6 +155,14 @@ struct CategoryDetailView: View {
         let unassignedAssets = active.filter { $0.subCategory == nil }
         if !unassignedAssets.isEmpty {
             groups.append((subCategory: nil, assets: unassignedAssets))
+        }
+        
+        if sortOption == .investedDesc || sortOption == .currentValueDesc {
+            groups.sort { g1, g2 in
+                let v1 = g1.assets.reduce(0.0) { $0 + (isConversionActive ? PortfolioMetrics.currentValueInINR(for: $1, rate: rate) : PortfolioMetrics.currentValue(for: $1)) }
+                let v2 = g2.assets.reduce(0.0) { $0 + (isConversionActive ? PortfolioMetrics.currentValueInINR(for: $1, rate: rate) : PortfolioMetrics.currentValue(for: $1)) }
+                return v1 > v2
+            }
         }
         
         return groups
@@ -447,25 +566,59 @@ struct CategoryDetailView: View {
                 }
                 
                 if !allAssets.flatMap({ $0.transactions }).isEmpty {
-                    TimelineChartView(assets: allAssets, currencyCode: category.currencyCode)
+                    TimelineChartView(assets: allAssets, currencyCode: isConversionActive ? "INR" : category.currencyCode)
                 }
                 
                 // Holding Age Distribution Card (For unitized assets: Indian MFs, Indian Stocks, US Stocks)
                 HoldingAgeDistributionCard(
                     assets: activeAssets,
                     title: "\(category.name) Holding Age Distribution",
-                    currencyCode: category.currencyCode,
+                    currencyCode: isConversionActive ? "INR" : category.currencyCode,
                     displayInINR: isConversionActive,
                     currentRate: rate
                 )
                 .padding(.horizontal)
                 
-                // Assets Header with Sold-Off Toggle
-                VStack(spacing: 8) {
-                    HStack {
+                // Assets Header with View Mode (Subcategory vs All Assets), Sort Menu, and Sold-Off Toggle
+                VStack(spacing: 10) {
+                    HStack(alignment: .center) {
                         Text("Assets (\(activeAssets.count) active\(soldOffAssets.isEmpty ? "" : ", \(soldOffAssets.count) sold"))")
                             .font(.headline)
+                        
                         Spacer()
+                        
+                        // Sort Menu (Always available in both view modes!)
+                        Menu {
+                            Picker("Sort By", selection: $sortOption) {
+                                ForEach(AssetSortOption.allCases) { option in
+                                    Label(option.title, systemImage: option.systemImage)
+                                        .tag(option)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.caption2)
+                                Text(sortOption.shortLabel)
+                                    .font(.caption.weight(.semibold))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8, weight: .bold))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color(.secondarySystemFill))
+                            .foregroundStyle(AppTheme.accent)
+                            .clipShape(Capsule())
+                        }
+                    }
+                    
+                    // Option to show subcategory based assets or simply list all assets
+                    if !category.subCategories.isEmpty {
+                        Picker("Asset Display", selection: $groupingMode) {
+                            Text("By Subcategory").tag(AssetGroupingMode.subcategory)
+                            Text("All Assets (\(sortedFilteredActiveAssets.count))").tag(AssetGroupingMode.allAssets)
+                        }
+                        .pickerStyle(.segmented)
                     }
                     
                     if !soldOffAssets.isEmpty {
@@ -476,7 +629,7 @@ struct CategoryDetailView: View {
                 }
                 .padding(.horizontal)
                 
-                if filteredActiveAssets.isEmpty && (!showSoldOff || filteredSoldOffAssets.isEmpty) {
+                if sortedFilteredActiveAssets.isEmpty && (!showSoldOff || sortedFilteredSoldOffAssets.isEmpty) {
                     if !searchText.isEmpty {
                         ContentUnavailableView.search(text: searchText)
                             .padding(.vertical, 32)
@@ -491,9 +644,9 @@ struct CategoryDetailView: View {
                         .padding(.vertical, 32)
                     }
                 } else {
-                    // Active assets grouped by subcategory
-                    if category.subCategories.isEmpty {
-                        ForEach(filteredActiveAssets) { asset in
+                    // Active assets: grouped by subcategory or simply list all assets
+                    if category.subCategories.isEmpty || groupingMode == .allAssets {
+                        ForEach(sortedFilteredActiveAssets) { asset in
                             NavigationLink(value: asset) {
                                 CategoryAssetCardView(asset: asset, isConversionActive: isConversionActive, rate: rate, isIndividualEquity: category.isIndividualEquity ?? false, onEdit: {
                                     assetToEdit = asset
@@ -526,11 +679,14 @@ struct CategoryDetailView: View {
                                     Spacer()
                                     
                                     let groupValue = group.assets.reduce(0.0) { $0 + (isConversionActive ? PortfolioMetrics.currentValueInINR(for: $1, rate: rate) : PortfolioMetrics.currentValue(for: $1)) }
-                                    let activeSymbol = isConversionActive ? "₹" : (category.currencyCode == "USD" ? "$" : "")
-                                    Text("\(activeSymbol)\(groupValue.formattedComma)")
+                                    let activeCode = isConversionActive ? "INR" : category.currencyCode
+                                    let activeSymbol = activeCode == "INR" ? "₹" : (activeCode == "USD" ? "$" : "\(activeCode) ")
+                                    Text("\(activeSymbol)\(groupValue.formattedCompact(currencyCode: activeCode))")
                                         .font(.subheadline)
                                         .fontWeight(.semibold)
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                 }
                                 .padding(.horizontal)
                                 .padding(.top, 8)
@@ -561,7 +717,7 @@ struct CategoryDetailView: View {
                     }
                     
                     // Sold-off assets (shown conditionally)
-                    if showSoldOff && !filteredSoldOffAssets.isEmpty {
+                    if showSoldOff && !sortedFilteredSoldOffAssets.isEmpty {
                         HStack {
                             Text("Sold-Off Assets")
                                 .font(.subheadline)
@@ -572,7 +728,7 @@ struct CategoryDetailView: View {
                         .padding(.horizontal)
                         .padding(.top, 4)
                         
-                        ForEach(filteredSoldOffAssets) { asset in
+                        ForEach(sortedFilteredSoldOffAssets) { asset in
                             NavigationLink(value: asset) {
                                 SoldOffAssetCardView(asset: asset, isConversionActive: isConversionActive, rate: rate, onEdit: {
                                     assetToEdit = asset
@@ -751,9 +907,9 @@ struct CategoryDetailView: View {
     
     @ViewBuilder
     private func summaryCard(data: (invested: Double, currentValue: Double, unrealizedGL: Double, realizedPL: Double, totalPL: Double, xirr: Double?, lifetimeInvested: Double, lifetimeRetrieved: Double, lifetimeDividend: Double)) -> some View {
-        let isConversionActive = category.currencyCode != "INR" && (category.convertToInr ?? false)
+        let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
         let activeCurrency = isConversionActive ? "INR" : category.currencyCode
-        let activeSymbol = activeCurrency == "INR" ? "₹" : (activeCurrency == "USD" ? "$" : "")
+        let activeSymbol = activeCurrency == "INR" ? "₹" : (activeCurrency == "USD" ? "$" : "\(activeCurrency) ")
         
         VStack(spacing: 16) {
             HStack {
@@ -774,9 +930,11 @@ struct CategoryDetailView: View {
                     Text("Invested")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
-                    Text("\(activeSymbol)\(data.invested.formattedComma)")
+                    Text("\(activeSymbol)\(data.invested.formattedCompact(currencyCode: activeCurrency))")
                         .font(.headline)
                         .fontWeight(.bold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(.white)
                 }
                 Spacer()
@@ -784,9 +942,11 @@ struct CategoryDetailView: View {
                     Text("Current Value")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
-                    Text("\(activeSymbol)\(data.currentValue.formattedComma)")
+                    Text("\(activeSymbol)\(data.currentValue.formattedCompact(currencyCode: activeCurrency))")
                         .font(.headline)
                         .fontWeight(.bold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(.white)
                 }
             }
@@ -796,9 +956,11 @@ struct CategoryDetailView: View {
                     Text("Unrealized G/L")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
-                    Text("\(activeSymbol)\(data.unrealizedGL.formattedComma)")
+                    Text("\(activeSymbol)\(data.unrealizedGL.formattedCompact(currencyCode: activeCurrency))")
                         .font(.headline)
                         .fontWeight(.bold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(data.unrealizedGL >= 0 ? AppTheme.profit : AppTheme.loss)
                 }
                 Spacer()
@@ -806,9 +968,11 @@ struct CategoryDetailView: View {
                     Text("Realized P/L")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
-                    Text("\(activeSymbol)\(data.realizedPL.formattedComma)")
+                    Text("\(activeSymbol)\(data.realizedPL.formattedCompact(currencyCode: activeCurrency))")
                         .font(.headline)
                         .fontWeight(.bold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(data.realizedPL >= 0 ? AppTheme.profit : AppTheme.loss)
                 }
             }
@@ -818,9 +982,11 @@ struct CategoryDetailView: View {
                     Text("Total P/L")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
-                    Text("\(activeSymbol)\(data.totalPL.formattedComma)")
+                    Text("\(activeSymbol)\(data.totalPL.formattedCompact(currencyCode: activeCurrency))")
                         .font(.headline)
                         .fontWeight(.bold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(data.totalPL >= 0 ? AppTheme.profit : AppTheme.loss)
                 }
                 Spacer()
@@ -845,6 +1011,7 @@ struct CategoryDetailView: View {
                         .font(.headline)
                         .fontWeight(.bold)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(.white)
                 }
             }
@@ -854,9 +1021,11 @@ struct CategoryDetailView: View {
                     Text("Lifetime Invested")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
-                    Text("\(activeSymbol)\(data.lifetimeInvested.formattedComma)")
+                    Text("\(activeSymbol)\(data.lifetimeInvested.formattedCompact(currencyCode: activeCurrency))")
                         .font(.headline)
                         .fontWeight(.bold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(.white)
                 }
                 Spacer()
@@ -864,9 +1033,11 @@ struct CategoryDetailView: View {
                     Text("Lifetime Retrieved")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
-                    Text("\(activeSymbol)\(data.lifetimeRetrieved.formattedComma)")
+                    Text("\(activeSymbol)\(data.lifetimeRetrieved.formattedCompact(currencyCode: activeCurrency))")
                         .font(.headline)
                         .fontWeight(.bold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(.white)
                 }
             }
@@ -876,9 +1047,11 @@ struct CategoryDetailView: View {
                     Text("Lifetime Dividends")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
-                    Text("\(activeSymbol)\(data.lifetimeDividend.formattedComma)")
+                    Text("\(activeSymbol)\(data.lifetimeDividend.formattedCompact(currencyCode: activeCurrency))")
                         .font(.headline)
                         .fontWeight(.bold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .foregroundStyle(.orange)
                 }
                 Spacer()
@@ -960,53 +1133,87 @@ struct CategoryAssetCardView: View {
         currentValue - invested
     }
     
+    private var returnPercentage: Double {
+        invested > 0 ? (gainLoss / invested) * 100.0 : 0.0
+    }
+    
+    private var averageBuyPrice: Double {
+        totalUnits > 0 ? (invested / totalUnits) : 0.0
+    }
+    
+    private var lifetimeXirr: Double? {
+        if isConversionActive {
+            return PortfolioMetrics.xirrInINR(for: asset, rate: rate, mode: .lifetime)
+        } else {
+            return PortfolioMetrics.xirr(for: asset, mode: .lifetime)
+        }
+    }
+    
+    private var cardCurrencyCode: String {
+        isConversionActive ? "INR" : (asset.category?.currencyCode ?? "INR")
+    }
+    
     private var currencySymbol: String {
-        isConversionActive ? "₹" : (asset.category?.currencyCode == "USD" ? "$" : "")
+        cardCurrencyCode == "INR" ? "₹" : (cardCurrencyCode == "USD" ? "$" : "\(cardCurrencyCode) ")
     }
     
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(asset.name)
-                            .font(.headline)
-                        
-                        let status = PortfolioMetrics.recencyStatus(for: asset)
-                        HStack(spacing: 3) {
-                            Circle()
-                                .fill(status.color)
-                                .frame(width: 5, height: 5)
-                            Text(status.title)
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(status.color)
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(status.color.opacity(0.12))
-                        .clipShape(Capsule())
-                    }
-                    
-                    if !asset.institutionName.isEmpty {
-                        Text(asset.institutionName)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            // Header: Name fitted to single line with full width, plus edit pencil
+            HStack(alignment: .center, spacing: 8) {
+                Text(asset.name)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .minimumScaleFactor(0.85)
                 
-                Spacer()
-                
-                Text("\(currencySymbol)\(currentValue.formattedComma)")
-                    .font(.headline)
-                    .foregroundStyle(AppTheme.accent)
+                Spacer(minLength: 4)
                 
                 Button {
                     onEdit()
                 } label: {
                     Image(systemName: "pencil.circle.fill")
+                        .font(.system(size: 18))
                         .foregroundStyle(AppTheme.accent)
                 }
                 .buttonStyle(.plain)
+            }
+            
+            // Sub-header: Institution / SubCategory + Recency Status
+            HStack(spacing: 6) {
+                if !asset.institutionName.isEmpty {
+                    Text(asset.institutionName)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                
+                if let subCat = asset.subCategory?.name, !subCat.isEmpty {
+                    Text(subCat)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(AppTheme.accentSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(AppTheme.accentSecondary.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+                
+                let status = PortfolioMetrics.recencyStatus(for: asset)
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(status.color)
+                        .frame(width: 5, height: 5)
+                    Text(status.title)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(status.color)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(status.color.opacity(0.12))
+                .clipShape(Capsule())
+                
+                Spacer()
             }
             
             if asset.holdingType.isNonUnitized {
@@ -1015,19 +1222,27 @@ struct CategoryAssetCardView: View {
                 unitizedCardDetails
             }
         }
-        .padding(16)
+        .padding(14)
         .background(Color(.systemGray6))
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
     
     @ViewBuilder
     private var nonUnitizedCardDetails: some View {
+        Divider()
+            .padding(.vertical, 1)
+        
         switch asset.holdingType {
         case .bankBalance:
             HStack {
-                Label("Bank Balance", systemImage: "building.columns.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("CURRENT BALANCE")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    Text("\(currencySymbol)\(currentValue.formattedCompact(currencyCode: cardCurrencyCode))")
+                        .font(.headline)
+                        .foregroundStyle(AppTheme.accent)
+                }
                 Spacer()
                 Text("Liquid Cash")
                     .font(.caption2.weight(.bold))
@@ -1039,16 +1254,25 @@ struct CategoryAssetCardView: View {
             }
             
         case .fixedDeposit:
-            VStack(spacing: 4) {
+            VStack(spacing: 6) {
                 HStack {
-                    Text("Principal: \(currencySymbol)\((asset.principalAmount > 0 ? asset.principalAmount : currentValue).formattedComma)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if asset.interestRate > 0 {
-                        Text("Rate: \(asset.interestRate.formatted2)% p.a.")
-                            .font(.caption.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("CURRENT VALUE")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        Text("\(currencySymbol)\(currentValue.formattedCompact(currencyCode: cardCurrencyCode))")
+                            .font(.headline)
                             .foregroundStyle(AppTheme.accent)
+                    }
+                    Spacer()
+                    if asset.principalAmount > 0 {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text("PRINCIPAL")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.secondary)
+                            Text("\(currencySymbol)\(asset.principalAmount.formattedCompact(currencyCode: cardCurrencyCode))")
+                                .font(.subheadline.weight(.semibold))
+                        }
                     }
                 }
                 HStack {
@@ -1062,7 +1286,15 @@ struct CategoryAssetCardView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if asset.payoutFrequency != "cumulative" {
+                    if asset.interestRate > 0 {
+                        Text("Rate: \(asset.interestRate.formatted2)% p.a.")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                }
+                if asset.payoutFrequency != "cumulative" {
+                    HStack {
+                        Spacer()
                         Text("\(asset.payoutFrequency.capitalized) Payout")
                             .font(.system(size: 9, weight: .bold))
                             .padding(.horizontal, 6)
@@ -1075,11 +1307,16 @@ struct CategoryAssetCardView: View {
             }
             
         case .postOffice:
-            VStack(spacing: 4) {
+            VStack(spacing: 6) {
                 HStack {
-                    Text("Post Office Scheme")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("CURRENT VALUE")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        Text("\(currencySymbol)\(currentValue.formattedCompact(currencyCode: cardCurrencyCode))")
+                            .font(.headline)
+                            .foregroundStyle(AppTheme.accent)
+                    }
                     Spacer()
                     if asset.interestRate > 0 {
                         Text("Rate: \(asset.interestRate.formatted2)%")
@@ -1099,9 +1336,14 @@ struct CategoryAssetCardView: View {
             
         case .epf:
             HStack {
-                Text("Accumulated EPF/PF Balance")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("ACCUMULATED BALANCE")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    Text("\(currencySymbol)\(currentValue.formattedCompact(currencyCode: cardCurrencyCode))")
+                        .font(.headline)
+                        .foregroundStyle(AppTheme.accent)
+                }
                 Spacer()
                 if asset.interestRate > 0 {
                     Text("Interest: \(asset.interestRate.formatted2)% p.a.")
@@ -1111,30 +1353,39 @@ struct CategoryAssetCardView: View {
             }
             
         case .insuranceAnnuity:
-            VStack(spacing: 4) {
+            VStack(spacing: 6) {
                 HStack {
-                    if !asset.policyNumber.isEmpty {
-                        Text("Policy #: \(asset.policyNumber)")
-                            .font(.caption)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("CURRENT VALUE")
+                            .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(.secondary)
-                    } else {
-                        Text("LIC / Annuity Policy")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Text("\(currencySymbol)\(currentValue.formattedCompact(currencyCode: cardCurrencyCode))")
+                            .font(.headline)
+                            .foregroundStyle(AppTheme.accent)
                     }
                     Spacer()
                     if asset.premiumAmount > 0 {
-                        Text("Premium: \(currencySymbol)\(asset.premiumAmount.formattedComma)/yr")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.accent)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text("PREMIUM")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.secondary)
+                            Text("\(currencySymbol)\(asset.premiumAmount.formattedCompact(currencyCode: cardCurrencyCode))/yr")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.accent)
+                        }
                     }
                 }
-                if asset.premiumTermYears > 0 {
-                    HStack {
-                        Text("Payment Term: \(asset.premiumTermYears) Years")
+                HStack {
+                    if !asset.policyNumber.isEmpty {
+                        Text("Policy #: \(asset.policyNumber)")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        Spacer()
+                    }
+                    Spacer()
+                    if asset.premiumTermYears > 0 {
+                        Text("Term: \(asset.premiumTermYears) Yrs")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -1146,27 +1397,107 @@ struct CategoryAssetCardView: View {
     
     @ViewBuilder
     private var unitizedCardDetails: some View {
-        HStack {
-            Text("Units: \(totalUnits.formatted2)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        Divider()
+            .padding(.vertical, 1)
+        
+        // Row 1: Primary Values: Current Value & Total Gain/Loss with %
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("CURRENT VALUE")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Text("\(currencySymbol)\(currentValue.formattedCompact(currencyCode: cardCurrencyCode))")
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundStyle(AppTheme.accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                
+                Text("Invested: \(currencySymbol)\(invested.formattedCompact(currencyCode: cardCurrencyCode))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            
             Spacer()
-            Text("Invested: \(currencySymbol)\(invested.formattedComma)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            
+            VStack(alignment: .trailing, spacing: 3) {
+                Text("TOTAL GAIN / LOSS")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
+                
+                Text("\(gainLoss >= 0 ? "+" : "")\(currencySymbol)\(gainLoss.formattedCompact(currencyCode: cardCurrencyCode))")
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundStyle(gainLoss >= 0 ? AppTheme.profit : AppTheme.loss)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                
+                Text(String(format: "%@%.2f%%", gainLoss >= 0 ? "+" : "", returnPercentage))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(gainLoss >= 0 ? AppTheme.profit : AppTheme.loss)
+            }
         }
         
-        HStack {
-            Text("CMP: \(currencySymbol)\(cmp.formatted2)")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+        Divider()
+            .opacity(0.6)
+            .padding(.vertical, 1)
+        
+        // Row 2: Secondary Metrics: Units, CMP, Avg Price & Lifetime XIRR
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text("Units: \(totalUnits.formatted2)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    
+                    Text("·")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary.opacity(0.5))
+                    
+                    Text("CMP: \(currencySymbol)\(cmp.formatted2)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                
+                if totalUnits > 0 && invested > 0 {
+                    Text("Avg: \(currencySymbol)\(averageBuyPrice.formatted2)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            
             Spacer()
-            Text("G/L: \(currencySymbol)\(gainLoss.formattedComma)")
-                .font(.subheadline)
-                .fontWeight(.bold)
-                .foregroundStyle(gainLoss >= 0 ? AppTheme.profit : AppTheme.loss)
+            
+            // Lifetime XIRR Badge
+            VStack(alignment: .trailing, spacing: 2) {
+                Text("LIFETIME XIRR")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.secondary)
+                
+                if let xirr = lifetimeXirr {
+                    Text(String(format: "%@%.2f%%", xirr >= 0 ? "+" : "", xirr))
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .foregroundStyle(xirr >= 0 ? AppTheme.profit : AppTheme.loss)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background((xirr >= 0 ? AppTheme.profit : AppTheme.loss).opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else {
+                    Text("N/A")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
         }
         
+        // Row 3: Trades and Hold Discipline
         let txCounts = PortfolioMetrics.transactionCounts(for: asset.transactions)
         HStack {
             Text("Trades: \(txCounts.buyCount) Buy · \(txCounts.sellCount) Sell\(txCounts.rebalancedSellCount > 0 ? " (\(txCounts.rebalancedSellCount) Rebal)" : "")")
@@ -1284,67 +1615,122 @@ struct SoldOffAssetCardView: View {
         isConversionActive ? PortfolioMetrics.lifetimeRetrievedInINR(for: asset, rate: rate) : PortfolioMetrics.lifetimeRetrieved(for: asset)
     }
     
+    private var lifetimeXirr: Double? {
+        if isConversionActive {
+            return PortfolioMetrics.xirrInINR(for: asset, rate: rate, mode: .lifetime)
+        } else {
+            return PortfolioMetrics.xirr(for: asset, mode: .lifetime)
+        }
+    }
+    
+    private var cardCurrencyCode: String {
+        isConversionActive ? "INR" : (asset.category?.currencyCode ?? "INR")
+    }
+    
     private var currencySymbol: String {
-        isConversionActive ? "₹" : (asset.category?.currencyCode == "USD" ? "$" : "")
+        cardCurrencyCode == "INR" ? "₹" : (cardCurrencyCode == "USD" ? "$" : "\(cardCurrencyCode) ")
     }
     
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
+        VStack(alignment: .leading, spacing: 8) {
+            // Header: Name single line + Sold badge + Edit
+            HStack(alignment: .center, spacing: 8) {
                 Text(asset.name)
-                    .font(.headline)
+                    .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(.secondary)
-                Spacer()
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .minimumScaleFactor(0.85)
+                
+                Spacer(minLength: 4)
+                
+                Text("SOLD")
+                    .font(.caption2)
+                    .fontWeight(.bold)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        Capsule()
+                            .fill(AppTheme.warning)
+                    )
                 
                 Button {
                     onEdit()
                 } label: {
                     Image(systemName: "pencil.circle.fill")
+                        .font(.system(size: 18))
                         .foregroundStyle(AppTheme.accent)
                 }
                 .buttonStyle(.plain)
+            }
+            
+            if !asset.institutionName.isEmpty {
+                Text(asset.institutionName)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            
+            Divider()
+                .padding(.vertical, 1)
+            
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("REALIZED P/L")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    Text("\(currencySymbol)\(realizedProfitLoss.formattedCompact(currencyCode: cardCurrencyCode))")
+                        .font(.headline)
+                        .fontWeight(.bold)
+                        .foregroundStyle(realizedProfitLoss >= 0 ? AppTheme.profit : AppTheme.loss)
+                }
                 
-                Text("SOLD")
-                    .font(.caption)
-                    .fontWeight(.bold)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule()
-                            .fill(AppTheme.warning)
-                    )
+                Spacer()
+                
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("LIFETIME XIRR")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    if let xirr = lifetimeXirr {
+                        Text(String(format: "%@%.2f%%", xirr >= 0 ? "+" : "", xirr))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(xirr >= 0 ? AppTheme.profit : AppTheme.loss)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background((xirr >= 0 ? AppTheme.profit : AppTheme.loss).opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    } else {
+                        Text("N/A")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             
             HStack {
-                Text("Bought: \(totalBoughtUnits.formatted2) units")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                Text("Invested: \(currencySymbol)\(lifetimeInvested.formattedCompact(currencyCode: cardCurrencyCode))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 Spacer()
-                Text("Sold: \(totalSoldUnits.formatted2) units")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                Text("Retrieved: \(currencySymbol)\(lifetimeRetrieved.formattedCompact(currencyCode: cardCurrencyCode))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
             
-            HStack {
-                Text("Invested: \(currencySymbol)\(lifetimeInvested.formattedComma)")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                Spacer()
-                Text("Retrieved: \(currencySymbol)\(lifetimeRetrieved.formattedComma)")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            }
-            
-            HStack {
-                Spacer()
-                Text("Realized P/L: \(currencySymbol)\(realizedProfitLoss.formattedComma)")
-                    .font(.subheadline)
-                    .fontWeight(.bold)
-                    .foregroundStyle(realizedProfitLoss >= 0 ? AppTheme.profit : AppTheme.loss)
+            if !asset.holdingType.isNonUnitized {
+                HStack {
+                    Text("Bought: \(totalBoughtUnits.formatted2) units")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("Sold: \(totalSoldUnits.formatted2) units")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
-        .padding(16)
+        .padding(14)
         .background(Color(.systemGray6).opacity(0.6))
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(

@@ -55,7 +55,7 @@ struct TransactionFormView: View {
     @State private var selectedBroker: Broker?
     @State private var setAsCurrentPrice: Bool = false
     @State private var inrExchangeRate: String = ""
-    @State private var isReinvested: Bool = true
+    @State private var isReinvested: Bool = false
     @State private var showReinvestPrompt: Bool = false
     
     // SIP State
@@ -85,7 +85,7 @@ struct TransactionFormView: View {
         selectedConfig.rawType.uppercased().contains("SELL") ||
         selectedConfig.rawType.uppercased().contains("WITHDRAWAL") ||
         selectedConfig.rawType.uppercased().contains("MATURITY") ||
-        selectedConfig.cashDirection == .inflow
+        (selectedConfig.cashDirection == .inflow && !selectedConfig.rawType.uppercased().contains("DIVIDEND") && !selectedConfig.rawType.uppercased().contains("INTEREST") && !selectedConfig.rawType.uppercased().contains("COUPON"))
     }
     
     private var parsedAmount: Double? {
@@ -547,6 +547,10 @@ struct TransactionFormView: View {
         
         if setAsCurrentPrice && isUnitized {
             asset.currentPrice = parsedPricePerUnit
+        }
+        
+        if selectedConfig.closesAsset || (asset.holdingType.isNonUnitized && isSellTransaction) {
+            asset.isCompleted = true
         }
         
         dismiss()

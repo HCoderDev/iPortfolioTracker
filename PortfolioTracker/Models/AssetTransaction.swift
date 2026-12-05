@@ -41,7 +41,7 @@ final class AssetTransaction {
         rawType.uppercased().contains("SELL") ||
         rawType.uppercased().contains("WITHDRAWAL") ||
         rawType.uppercased().contains("MATURITY") ||
-        config.cashDirection == .inflow
+        (config.cashDirection == .inflow && type != .dividend && !rawType.uppercased().contains("DIVIDEND") && !rawType.uppercased().contains("INTEREST") && !rawType.uppercased().contains("COUPON"))
     }
     
     var rawType: String {

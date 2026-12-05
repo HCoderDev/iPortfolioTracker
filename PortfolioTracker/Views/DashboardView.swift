@@ -60,6 +60,7 @@ struct DashboardView: View {
             
 
             for asset in assetsInCat {
+                if PortfolioMetrics.isSoldOff(asset) { continue }
                 let units = PortfolioMetrics.totalUnits(for: asset)
                 guard units > 0 else { continue }
                 
@@ -112,6 +113,7 @@ struct DashboardView: View {
             var catVal = 0.0
             let inrRate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
             for asset in assetsInCat {
+                if PortfolioMetrics.isSoldOff(asset) { continue }
                 let units = PortfolioMetrics.totalUnits(for: asset)
                 guard units > 0 else { continue }
                 catVal += PortfolioMetrics.currentValue(for: asset) * inrRate
@@ -185,10 +187,20 @@ struct DashboardView: View {
                             .foregroundStyle(AppTheme.accent)
                     }
                     
-                    Text("₹\(data.totalValue.formattedComma)")
-                        .font(.system(size: 32, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("₹\(data.totalValue.formattedCompact(currencyCode: dashboardCurrency))")
+                            .font(.system(size: 32, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .foregroundStyle(.primary)
+                        
+                        Text("(₹\(data.totalValue.formattedComma))")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(AppTheme.cardStyle())
@@ -374,12 +386,14 @@ struct CategoryDashboardCard: View {
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text("\(currencySymbol)\(card.currentValue.formattedComma)")
+                        Text("\(currencySymbol)\(card.currentValue.formattedCompact(currencyCode: currencyCode))")
                             .font(.system(size: 15, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(.primary)
                         
-                        GainLossBadge(value: card.gainLoss, percentage: card.invested > 0 ? (card.gainLoss / card.invested) * 100.0 : nil, isCompact: true)
+                        GainLossBadge(value: card.gainLoss, percentage: card.invested > 0 ? (card.gainLoss / card.invested) * 100.0 : nil, isCompact: true, currencyCode: currencyCode)
                     }
                 }
             }
@@ -400,9 +414,11 @@ struct CategoryDashboardCard: View {
                                 Spacer()
 
                                 
-                                Text("\(currencySymbol)\(row.value.formattedComma)")
+                                Text("\(currencySymbol)\(row.value.formattedCompact(currencyCode: currencyCode))")
                                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                                     .foregroundStyle(AppTheme.accent)
                             }
                             .padding(.vertical, 3)
