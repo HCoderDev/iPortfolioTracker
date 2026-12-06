@@ -13,6 +13,7 @@ final class Category {
     var lastInrExchangeRate: Double?
     var convertToInr: Bool?
     var isIndividualEquity: Bool? = false
+    var isBank: Bool? = false
     var targetAllocation: Double? = 0.0
     var lastUpdatedDate: Date? = nil
     var ltcgThresholdMonths: Int? = 12
@@ -146,6 +147,26 @@ final class Category {
         return activeTypes.contains(where: { clean.contains($0) })
     }
     
+    var isBankCategory: Bool {
+        get { isBank ?? false }
+        set {
+            isBank = newValue
+            if newValue {
+                isIndividualEquity = false
+            }
+        }
+    }
+    
+    var isEquityCategory: Bool {
+        get { (isIndividualEquity ?? false) && !(isBank ?? false) }
+        set {
+            isIndividualEquity = newValue
+            if newValue {
+                isBank = false
+            }
+        }
+    }
+    
     var targetAllocationPercent: Double {
         get { targetAllocation ?? 0.0 }
         set { targetAllocation = newValue }
@@ -177,12 +198,16 @@ final class Category {
     @Relationship(deleteRule: .cascade, inverse: \SubCategory.category)
     var subCategories: [SubCategory] = []
     
+    @Relationship(deleteRule: .nullify, inverse: \BankAccount.category)
+    var bankAccounts: [BankAccount] = []
+    
     init(
         name: String,
         currencyCode: String,
         lastInrExchangeRate: Double? = nil,
         convertToInr: Bool? = true,
         isIndividualEquity: Bool? = false,
+        isBank: Bool? = false,
         targetAllocation: Double? = 0.0,
         lastUpdatedDate: Date? = nil,
         ltcgThresholdMonths: Int? = 12
@@ -191,7 +216,9 @@ final class Category {
         self.currencyCode = currencyCode
         self.lastInrExchangeRate = lastInrExchangeRate
         self.convertToInr = convertToInr
-        self.isIndividualEquity = isIndividualEquity
+        let resolvedIsBank = isBank ?? false
+        self.isBank = resolvedIsBank
+        self.isIndividualEquity = resolvedIsBank ? false : (isIndividualEquity ?? false)
         self.targetAllocation = targetAllocation
         self.lastUpdatedDate = lastUpdatedDate
         self.ltcgThresholdMonths = ltcgThresholdMonths

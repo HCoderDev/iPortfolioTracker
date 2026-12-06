@@ -12,6 +12,7 @@ struct PassiveIncomeView: View {
     @Query private var transactions: [AssetTransaction]
     @Query(sort: \Currency.code) private var currencies: [Currency]
     @Query(sort: \Asset.name) private var allAssets: [Asset]
+    @Query(sort: \PassiveIncomeEntry.creditDate, order: .reverse) private var bankIncomeEntries: [PassiveIncomeEntry]
     
     enum PeriodType: String, CaseIterable, Identifiable {
         case monthly = "Monthly"
@@ -95,7 +96,8 @@ struct PassiveIncomeView: View {
     private var startingYear: Int {
         let incomeTx = transactions.filter { isPassiveIncome($0) }
         let txYears = incomeTx.map { Calendar.current.component(.year, from: $0.date) }
-        return txYears.min() ?? Calendar.current.component(.year, from: Date())
+        let bankYears = bankIncomeEntries.map { Calendar.current.component(.year, from: $0.creditDate) }
+        return (txYears + bankYears).min() ?? Calendar.current.component(.year, from: Date())
     }
     
     private var currentYear: Int {
@@ -105,8 +107,9 @@ struct PassiveIncomeView: View {
     var availableYears: [Int] {
         let incomeTx = transactions.filter { isPassiveIncome($0) }
         let txYears = incomeTx.map { Calendar.current.component(.year, from: $0.date) }
+        let bankYears = bankIncomeEntries.map { Calendar.current.component(.year, from: $0.creditDate) }
         let curr = Calendar.current.component(.year, from: Date())
-        var unique = Set(txYears)
+        var unique = Set(txYears + bankYears)
         unique.insert(curr)
         return unique.sorted(by: >)
     }
@@ -214,6 +217,43 @@ struct PassiveIncomeView: View {
         }
     }
     
+    private var baseBankIncomeEntries: [PassiveIncomeEntry] {
+        guard selectedIncomeFilter == .all || selectedIncomeFilter == .interest else { return [] }
+        return bankIncomeEntries.filter { entry in
+            if !searchText.isEmpty {
+                let q = searchText.lowercased()
+                let matchBank = entry.bankName.lowercased().contains(q)
+                let matchAcc = entry.bankAccount?.nickname.lowercased().contains(q) ?? false
+                let matchFD = entry.linkedFDNameSnapshot?.lowercased().contains(q) ?? false
+                let matchType = entry.incomeType.rawValue.lowercased().contains(q)
+                let matchNotes = entry.notes?.lowercased().contains(q) ?? false
+                if !matchBank && !matchAcc && !matchFD && !matchType && !matchNotes {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+    
+    private var periodBankIncomeEntries: [PassiveIncomeEntry] {
+        let calendar = Calendar.current
+        return baseBankIncomeEntries.filter { entry in
+            if selectedPeriodType == .lifetime { return true }
+            if selectedPeriodType == .custom {
+                let startOfDay = calendar.startOfDay(for: customStartDate)
+                let endOfDay = calendar.date(bySettingHour: 23, minute: 59, second: 59, of: customEndDate) ?? customEndDate
+                return entry.creditDate >= startOfDay && entry.creditDate <= endOfDay
+            }
+            let year = calendar.component(.year, from: entry.creditDate)
+            if selectedPeriodType == .yearly {
+                return year == selectedYear
+            } else {
+                let month = calendar.component(.month, from: entry.creditDate)
+                return year == selectedYear && month == selectedMonth
+            }
+        }
+    }
+    
     // MARK: - Computed Monthly/Period Data
     
     private var filteredIncomeData: (
@@ -263,6 +303,15 @@ struct PassiveIncomeView: View {
             case .interest: totalInterest += amt
             case .benefits, .all: totalOther += amt
             }
+        }
+        
+        for entry in periodBankIncomeEntries {
+            let amt = entry.grossAmount.doubleValue
+            let sourceName = entry.linkedFDNameSnapshot ?? entry.bankAccount?.displayTitle ?? entry.bankName
+            assetTotals[sourceName, default: 0.0] += amt
+            totalIncome += amt
+            totalCount += 1
+            totalInterest += amt
         }
         
         for category in categories {
@@ -777,6 +826,16 @@ struct PassiveIncomeView: View {
                 }
                 .padding(.horizontal, 20)
                 
+                // MARK: - Consolidated Passive Income Analytics (Banking + Investments)
+                if !bankIncomeEntries.isEmpty || !transactions.isEmpty {
+                    ConsolidatedPassiveIncomeSection(
+                        bankEntries: bankIncomeEntries,
+                        assetTransactions: transactions,
+                        currencies: currencies
+                    )
+                    .padding(.horizontal, 20)
+                }
+                
                 // MARK: - Visual Bar Chart Insights
                 if selectedPeriodType == .yearly || selectedPeriodType == .lifetime {
                     incomeTrendChartView
@@ -810,7 +869,7 @@ struct PassiveIncomeView: View {
                     }
                 } else {
                     // Monthly / Custom Breakdown
-                    if data.categories.isEmpty {
+                    if data.categories.isEmpty && periodBankIncomeEntries.isEmpty {
                         ContentUnavailableView(
                             selectedPeriodType == .custom ? "No Income in Selected Range" : "No Income in \(monthName(for: selectedMonth))",
                             systemImage: "banknote",
@@ -820,7 +879,13 @@ struct PassiveIncomeView: View {
                         )
                         .padding(.vertical, 30)
                     } else {
-                        monthlyIncomeListView(categories: data.categories)
+                        if !periodBankIncomeEntries.isEmpty {
+                            bankInterestSummaryCard(entries: periodBankIncomeEntries)
+                                .padding(.horizontal, 20)
+                        }
+                        if !data.categories.isEmpty {
+                            monthlyIncomeListView(categories: data.categories)
+                        }
                     }
                 }
                 
@@ -860,7 +925,13 @@ struct PassiveIncomeView: View {
                             calendar.component(.month, from: $0.date) == month
                         }
                         let total = mTx.reduce(0.0) { $0 + incomeAmount(for: $1) }
-                        return (label: monthAbbrev(month), amount: total)
+                        let bankTotal = baseBankIncomeEntries
+                            .filter {
+                                calendar.component(.year, from: $0.creditDate) == selectedYear &&
+                                calendar.component(.month, from: $0.creditDate) == month
+                            }
+                            .reduce(0.0) { $0 + $1.grossAmount.doubleValue }
+                        return (label: monthAbbrev(month), amount: total + bankTotal)
                     }
                 } else {
                     let start = startingYear
@@ -868,7 +939,10 @@ struct PassiveIncomeView: View {
                     return (start...end).map { yr in
                         let yTx = baseIncomeTransactions.filter { calendar.component(.year, from: $0.date) == yr }
                         let total = yTx.reduce(0.0) { $0 + incomeAmount(for: $1) }
-                        return (label: String(yr), amount: total)
+                        let bankTotal = baseBankIncomeEntries
+                            .filter { calendar.component(.year, from: $0.creditDate) == yr }
+                            .reduce(0.0) { $0 + $1.grossAmount.doubleValue }
+                        return (label: String(yr), amount: total + bankTotal)
                     }
                 }
             }()
@@ -905,6 +979,51 @@ struct PassiveIncomeView: View {
                 }
             }
             .frame(height: 125)
+        }
+        .modifier(AppTheme.cardStyle())
+    }
+    
+    @ViewBuilder
+    private func bankInterestSummaryCard(entries: [PassiveIncomeEntry]) -> some View {
+        let total = entries.reduce(0.0) { $0 + $1.grossAmount.doubleValue }
+        let tds = entries.reduce(0.0) { $0 + $1.tdsAmount.doubleValue }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Bank Interest Income")
+                        .font(.headline)
+                    Text("\(entries.count) Savings & FD Interest Credit\(entries.count == 1 ? "" : "s")")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("₹\(total.formattedComma)")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(AppTheme.profit)
+                    if tds > 0 {
+                        Text("TDS: ₹\(tds.formattedComma)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Divider()
+            ForEach(entries.prefix(10)) { entry in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.linkedFDNameSnapshot ?? entry.bankAccount?.displayTitle ?? entry.bankName)
+                            .font(.caption.weight(.semibold))
+                        Text("\(entry.incomeType.rawValue) · \(entry.creditDate.formatted(date: .abbreviated, time: .omitted))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("₹\(entry.grossAmount.doubleValue.formattedComma)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(AppTheme.profit)
+                }
+            }
         }
         .modifier(AppTheme.cardStyle())
     }
@@ -1315,6 +1434,7 @@ struct PassiveIncomeView: View {
     private var incomeTransactionHistorySection: some View {
         VStack(alignment: .leading, spacing: 10) {
             let periodTx = periodIncomeTransactions
+            let periodBank = periodBankIncomeEntries
             let sectionTitle: String = {
                 switch selectedPeriodType {
                 case .monthly: return "Income Receipts (\(monthName(for: selectedMonth)) \(selectedYear))"
@@ -1328,21 +1448,66 @@ struct PassiveIncomeView: View {
                 Text(sectionTitle)
                     .font(.headline)
                 Spacer()
-                Text("\(periodTx.count) items")
+                Text("\(periodTx.count + periodBank.count) items")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             
             let sortedTx = periodTx.sorted(by: { $0.date > $1.date })
             let recentTx = Array(sortedTx.prefix(50))
+            let recentBank = Array(periodBank.sorted(by: { $0.creditDate > $1.creditDate }).prefix(50))
             
-            if recentTx.isEmpty {
+            if recentTx.isEmpty && recentBank.isEmpty {
                 Text("No income transaction receipts logged for this period.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 12)
             } else {
                 VStack(spacing: 8) {
+                    ForEach(recentBank) { entry in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(entry.linkedFDNameSnapshot ?? entry.bankAccount?.displayTitle ?? entry.bankName)
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(.primary)
+                                    
+                                    Text(entry.incomeType.rawValue)
+                                        .font(.system(size: 9, weight: .bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(AppTheme.accent.opacity(0.15))
+                                        .foregroundStyle(AppTheme.accent)
+                                        .clipShape(Capsule())
+                                }
+                                
+                                HStack(spacing: 8) {
+                                    Text(entry.creditDate.formatted(date: .abbreviated, time: .omitted))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text("• \(entry.financialYear)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    if entry.tdsAmount > 0 {
+                                        Text("• TDS ₹\(entry.tdsAmount.doubleValue.formattedComma)")
+                                            .font(.caption2)
+                                            .foregroundStyle(AppTheme.warning)
+                                    }
+                                }
+                            }
+                            
+                            Spacer()
+                            
+                            Text("\(displayInINR ? "₹" : "")\(entry.grossAmount.doubleValue.formattedComma)")
+                                .font(.system(size: 14, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.profit)
+                        }
+                        .padding(12)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.subtleBorder, lineWidth: 1))
+                    }
                     ForEach(recentTx, id: \.persistentModelID) { tx in
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {

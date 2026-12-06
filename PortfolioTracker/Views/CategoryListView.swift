@@ -128,7 +128,15 @@ struct CategoryRow: View {
                                 .font(.system(size: 14, weight: .bold))
                                 .foregroundStyle(.primary)
                             
-                            if category.isIndividualEquity ?? false {
+                            if category.isBankCategory {
+                                Text("BANK")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(AppTheme.profit)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(AppTheme.profit.opacity(0.12))
+                                    .clipShape(Capsule())
+                            } else if category.isIndividualEquity ?? false {
                                 Text("EQUITY")
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundStyle(AppTheme.accent)
@@ -197,6 +205,7 @@ struct CategoryFormSheet: View {
     @State private var name: String = ""
     @State private var selectedCurrencyCode: String = ""
     @State private var isIndividualEquity: Bool = false
+    @State private var isBank: Bool = false
     @State private var ltcgThresholdMonths: Int = 12
     @State private var selectedPassiveTypes: Set<String> = []
     @State private var hasUpdatedDate: Bool = false
@@ -224,6 +233,19 @@ struct CategoryFormSheet: View {
                     
                     Toggle("Is Individual Equity Category", isOn: $isIndividualEquity)
                         .tint(AppTheme.accent)
+                        .onChange(of: isIndividualEquity) { _, newValue in
+                            if newValue { isBank = false }
+                        }
+                    
+                    Toggle("Is Bank Category", isOn: $isBank)
+                        .tint(AppTheme.profit)
+                        .onChange(of: isBank) { _, newValue in
+                            if newValue { isIndividualEquity = false }
+                        }
+                    
+                    Text("Bank and Individual Equity flags are mutually exclusive. Bank categories let you add bank accounts with balances and FDs/RDs under each bank.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
                 
                 Section("Tax & Capital Gains Threshold") {
@@ -345,7 +367,8 @@ struct CategoryFormSheet: View {
                 if let category = category {
                     name = category.name
                     selectedCurrencyCode = category.currencyCode
-                    isIndividualEquity = category.isIndividualEquity ?? false
+                    isBank = category.isBankCategory
+                    isIndividualEquity = isBank ? false : (category.isIndividualEquity ?? false)
                     ltcgThresholdMonths = category.ltcgMonths
                     selectedPassiveTypes = category.passiveTransactionTypes
                     if let date = category.lastUpdatedDate {
@@ -358,6 +381,7 @@ struct CategoryFormSheet: View {
                 } else {
                     selectedCurrencyCode = defaultCurrency?.code ?? ""
                     isIndividualEquity = false
+                    isBank = false
                     ltcgThresholdMonths = 12
                     selectedPassiveTypes = Set(Category(name: name, currencyCode: selectedCurrencyCode).allowedPassiveTransactionTypes().map { $0.id })
                     hasUpdatedDate = true
@@ -373,23 +397,34 @@ struct CategoryFormSheet: View {
         
         let finalUpdatedDate = hasUpdatedDate ? lastUpdatedDate : nil
         
+        let resolvedIsBank = isBank
+        let resolvedIsEquity = resolvedIsBank ? false : isIndividualEquity
+        
         if let category = category {
             category.name = trimmedName
             category.currencyCode = selectedCurrencyCode
-            category.isIndividualEquity = isIndividualEquity
+            category.isBank = resolvedIsBank
+            category.isIndividualEquity = resolvedIsEquity
             category.ltcgThresholdMonths = ltcgThresholdMonths
             category.passiveTransactionTypes = selectedPassiveTypes
             category.lastUpdatedDate = finalUpdatedDate
+            if resolvedIsBank {
+                _ = try? BankingService.ensureDefaultCashInHandAccount(for: category, in: modelContext)
+            }
         } else {
             let newCategory = Category(
                 name: trimmedName,
                 currencyCode: selectedCurrencyCode,
-                isIndividualEquity: isIndividualEquity,
+                isIndividualEquity: resolvedIsEquity,
+                isBank: resolvedIsBank,
                 lastUpdatedDate: finalUpdatedDate,
                 ltcgThresholdMonths: ltcgThresholdMonths
             )
             newCategory.passiveTransactionTypes = selectedPassiveTypes
             modelContext.insert(newCategory)
+            if resolvedIsBank {
+                _ = try? BankingService.ensureDefaultCashInHandAccount(for: newCategory, in: modelContext)
+            }
         }
     }
     

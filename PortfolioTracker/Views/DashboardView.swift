@@ -12,6 +12,11 @@ struct DashboardView: View {
     @Query(sort: \Category.name) private var categories: [Category]
     @Query(sort: \Asset.name) private var allAssets: [Asset]
     @Query(sort: \Currency.code) private var currencies: [Currency]
+    @Query(sort: \BankAccount.nickname) private var bankAccounts: [BankAccount]
+    @Query(sort: \FixedDeposit.maturityDate) private var fixedDeposits: [FixedDeposit]
+    @Query(sort: \CreditCard.cardName) private var creditCards: [CreditCard]
+    @Query(sort: \PassiveIncomeEntry.creditDate, order: .reverse) private var bankInterestEntries: [PassiveIncomeEntry]
+    @Query(sort: \ExpenseEntry.expenseDate, order: .reverse) private var expenseEntries: [ExpenseEntry]
     
     @State private var exportDocument: SQLiteDatabaseDocument?
     @State private var isExportingDatabase = false
@@ -48,6 +53,7 @@ struct DashboardView: View {
         var totalValue = 0.0
         var allocations: [PieSlice] = []
         var cards: [CategoryCardData] = []
+        var linkedAccountIDs: Set<UUID> = []
         
         for category in categories {
             let assetsInCat = allAssets.filter { $0.category?.persistentModelID == category.persistentModelID }
@@ -55,6 +61,7 @@ struct DashboardView: View {
             var catCurrentValue = 0.0
             var catCurrentValueInINR = 0.0
             var assetRows: [AssetRowData] = []
+            var bankRows: [BankCardRowData] = []
             
             let inrRate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
             
@@ -77,6 +84,30 @@ struct DashboardView: View {
                 catCurrentValueInINR += dashboardCurrency == "INR" ? value : (value * inrRate)
             }
             
+            if category.isBankCategory {
+                let linkedBanks = bankAccounts.filter {
+                    $0.category?.persistentModelID == category.persistentModelID && $0.status != .archived
+                }
+                for bank in linkedBanks {
+                    linkedAccountIDs.insert(bank.id)
+                    let bal = bank.currentBalance.doubleValue
+                    let fdVal = bank.totalActiveFDValue.doubleValue
+                    let fdPrin = bank.activeFixedDeposits.reduce(Decimal.zero) { $0 + $1.principalAmount }.doubleValue
+                    let ccOut = bank.totalCreditCardOutstanding.doubleValue
+                    catInvested += bal + fdPrin - ccOut
+                    catCurrentValue += bal + fdVal - ccOut
+                    catCurrentValueInINR += bal + fdVal - ccOut
+                    bankRows.append(BankCardRowData(
+                        account: bank,
+                        balance: bal,
+                        fdValue: fdVal,
+                        activeFDCount: bank.activeFixedDeposits.count,
+                        ccOutstanding: ccOut,
+                        totalValue: bal + fdVal - ccOut
+                    ))
+                }
+            }
+            
             totalValue += catCurrentValueInINR
             
             if catCurrentValueInINR > 0 {
@@ -84,14 +115,41 @@ struct DashboardView: View {
             }
             
             assetRows.sort(by: { $0.value > $1.value })
+            bankRows.sort(by: { $0.totalValue > $1.totalValue })
             
             cards.append(CategoryCardData(
                 category: category,
                 invested: catInvested,
                 currentValue: catCurrentValue,
                 gainLoss: catCurrentValue - catInvested,
-                assets: assetRows
+                assets: assetRows,
+                bankAccounts: bankRows
             ))
+        }
+        
+        let standaloneAccounts = bankAccounts.filter { !linkedAccountIDs.contains($0.id) }
+        let standaloneFDs = fixedDeposits.filter { fd in
+            guard let acc = fd.bankAccount else { return true }
+            return !linkedAccountIDs.contains(acc.id)
+        }
+        let standaloneCards = creditCards.filter { card in
+            guard let acc = card.bankAccount else { return true }
+            return !linkedAccountIDs.contains(acc.id)
+        }
+        let bankBalancesINR = BankingPortfolioIntegration.totalBankBalance(accounts: standaloneAccounts).doubleValue
+        let fdValueINR = BankingPortfolioIntegration.totalFDCurrentValue(fixedDeposits: standaloneFDs).doubleValue
+        let standaloneCCOut = BankingPortfolioIntegration.totalCreditCardOutstanding(cards: standaloneCards).doubleValue
+        
+        if bankBalancesINR > 0 {
+            totalValue += bankBalancesINR
+            allocations.append(PieSlice(label: "Bank Balances", value: bankBalancesINR))
+        }
+        if fdValueINR > 0 {
+            totalValue += fdValueINR
+            allocations.append(PieSlice(label: "Fixed Deposits", value: fdValueINR))
+        }
+        if standaloneCCOut > 0 {
+            totalValue -= standaloneCCOut
         }
         
         allocations.sort(by: { $0.value > $1.value })
@@ -104,10 +162,7 @@ struct DashboardView: View {
         let targetsSum = categories.reduce(0.0) { $0 + $1.targetAllocationPercent }
         guard abs(targetsSum - 100.0) < 0.01 else { return [] }
         
-        let totalVal = portfolioData.totalValue
-        guard totalVal > 0 else { return [] }
-        
-        var drifted: [String] = []
+        var catVals: [(name: String, target: Double, val: Double)] = []
         for category in categories {
             let assetsInCat = allAssets.filter { $0.category?.persistentModelID == category.persistentModelID }
             var catVal = 0.0
@@ -118,12 +173,23 @@ struct DashboardView: View {
                 guard units > 0 else { continue }
                 catVal += PortfolioMetrics.currentValue(for: asset) * inrRate
             }
-            
-            let actualPercent = (catVal / totalVal) * 100.0
-            let targetPercent = category.targetAllocationPercent
-            let drift = actualPercent - targetPercent
+            if category.isBankCategory {
+                for bank in bankAccounts where bank.category?.persistentModelID == category.persistentModelID && bank.status != .archived {
+                    catVal += (bank.currentBalance + bank.totalActiveFDValue).doubleValue
+                }
+            }
+            catVals.append((category.name, category.targetAllocationPercent, catVal))
+        }
+        
+        let totalVal = catVals.reduce(0.0) { $0 + $1.val }
+        guard totalVal > 0 else { return [] }
+        
+        var drifted: [String] = []
+        for item in catVals {
+            let actualPercent = (item.val / totalVal) * 100.0
+            let drift = actualPercent - item.target
             if abs(drift) > 5.0 {
-                drifted.append(category.name)
+                drifted.append(item.name)
             }
         }
         return drifted
@@ -207,6 +273,107 @@ struct DashboardView: View {
                 
                 // Financial Independence Tracker Card
                 FICalculationCard(currentNetWorth: data.totalValue)
+                
+                // Banking & Fixed Deposits Integration Card
+                if !bankAccounts.isEmpty || !fixedDeposits.isEmpty || !creditCards.isEmpty || !expenseEntries.isEmpty {
+                    let activeBanks = BankingPortfolioIntegration.activeBankAccounts(from: bankAccounts)
+                    let bankTotal = BankingPortfolioIntegration.totalBankBalance(accounts: bankAccounts)
+                    let fdTotal = BankingPortfolioIntegration.totalFDCurrentValue(fixedDeposits: fixedDeposits)
+                    let ccTotal = BankingPortfolioIntegration.totalCreditCardOutstanding(cards: creditCards)
+                    let combinedTotal = bankTotal + fdTotal - ccTotal
+                    let currentFY = BankingCalculator.indianFinancialYear(for: Date())
+                    let fyInterest = BankingPortfolioIntegration.totalInterestEarned(entries: bankInterestEntries, financialYear: currentFY)
+                    let cal = Calendar.current
+                    let now = Date()
+                    let monthlySpend = BankingPortfolioIntegration.totalExpenseAmount(
+                        BankingPortfolioIntegration.monthlyExpenses(
+                            entries: expenseEntries,
+                            year: cal.component(.year, from: now),
+                            month: cal.component(.month, from: now)
+                        )
+                    )
+                    let awaitingCount = BankingPortfolioIntegration.fdsAwaitingInstructions(from: fixedDeposits).count
+                    let maturingSoon = BankingPortfolioIntegration.fdsMaturingWithin(days: 30, from: fixedDeposits).count
+                    let openDepositCount = fixedDeposits.filter { $0.status.isOpen }.count
+                    
+                    NavigationLink(destination: BankingModuleView()) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Label("Banking, Cards & Expenses", systemImage: "building.columns.fill")
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                if awaitingCount > 0 {
+                                    Text("\(awaitingCount) Action")
+                                        .font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(AppTheme.loss.opacity(0.15))
+                                        .foregroundStyle(AppTheme.loss)
+                                        .clipShape(Capsule())
+                                } else if maturingSoon > 0 {
+                                    Text("\(maturingSoon) Maturing ≤30d")
+                                        .font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(AppTheme.warning.opacity(0.15))
+                                        .foregroundStyle(AppTheme.warning)
+                                        .clipShape(Capsule())
+                                }
+                                Text(combinedTotal.formattedINR())
+                                    .font(.subheadline.weight(.bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.primary)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Divider()
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Balances (\(activeBanks.count))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(bankTotal.formattedINR())
+                                        .font(.caption.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.accent)
+                                }
+                                Spacer()
+                                VStack(alignment: .center, spacing: 2) {
+                                    Text("FDs & RDs (\(openDepositCount))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(fdTotal.formattedINR())
+                                        .font(.caption.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.accentSecondary)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text("Card Dues")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(ccTotal.formattedINR())
+                                        .font(.caption.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(ccTotal > 0 ? AppTheme.loss : AppTheme.profit)
+                                }
+                            }
+                            HStack {
+                                Text("Interest (\(currentFY)): \(fyInterest.formattedINR())")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(AppTheme.profit)
+                                Spacer()
+                                Text("This Month Spend: \(monthlySpend.formattedINR())")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(AppTheme.warning)
+                            }
+                        }
+                        .modifier(AppTheme.cardStyle())
+                    }
+                    .buttonStyle(.plain)
+                }
                 
                 // Allocation Card (Pie Chart & Category Breakdown)
                 if !data.categoryAllocations.isEmpty {
@@ -353,6 +520,16 @@ struct AssetRowData: Identifiable {
     let value: Double
 }
 
+struct BankCardRowData: Identifiable {
+    var id: UUID { account.id }
+    let account: BankAccount
+    let balance: Double
+    let fdValue: Double
+    let activeFDCount: Int
+    let ccOutstanding: Double
+    let totalValue: Double
+}
+
 struct CategoryCardData: Identifiable {
     var id: PersistentIdentifier { category.persistentModelID }
     let category: Category
@@ -360,6 +537,11 @@ struct CategoryCardData: Identifiable {
     let currentValue: Double
     let gainLoss: Double
     let assets: [AssetRowData]
+    let bankAccounts: [BankCardRowData]
+    
+    var totalHoldingsCount: Int {
+        assets.count + bankAccounts.count
+    }
 }
 
 // MARK: - Category Dashboard Card
@@ -377,10 +559,22 @@ struct CategoryDashboardCard: View {
             NavigationLink(value: card.category) {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(card.category.name)
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.primary)
-                        Text("\(currencyCode) · \(card.assets.count) active holding\(card.assets.count == 1 ? "" : "s")")
+                        HStack(spacing: 6) {
+                            Text(card.category.name)
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(.primary)
+                            if card.category.isBankCategory {
+                                Text("BANK")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(AppTheme.profit.opacity(0.14))
+                                    .foregroundStyle(AppTheme.profit)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        let noun = card.category.isBankCategory && card.assets.isEmpty ? "active bank" : "active holding"
+                        Text("\(currencyCode) · \(card.totalHoldingsCount) \(noun)\(card.totalHoldingsCount == 1 ? "" : "s")")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -398,6 +592,41 @@ struct CategoryDashboardCard: View {
                 }
             }
             .buttonStyle(.plain)
+            
+            if !card.bankAccounts.isEmpty {
+                Divider()
+                    .padding(.vertical, 2)
+                
+                VStack(spacing: 8) {
+                    ForEach(card.bankAccounts) { bankRow in
+                        NavigationLink(destination: BankAccountDetailView(account: bankRow.account)) {
+                            HStack(alignment: .center) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(bankRow.account.displayTitle)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                    Text("Bal: ₹\(bankRow.balance.formattedCompact(currencyCode: "INR"))"
+                                         + (bankRow.activeFDCount > 0 ? " · \(bankRow.activeFDCount) FD/RD: ₹\(bankRow.fdValue.formattedCompact(currencyCode: "INR"))" : "")
+                                         + (bankRow.ccOutstanding > 0 ? " · Card Due: ₹\(bankRow.ccOutstanding.formattedCompact(currencyCode: "INR"))" : ""))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                
+                                Spacer()
+                                
+                                Text("₹\(bankRow.totalValue.formattedCompact(currencyCode: "INR"))")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
             
             if !card.assets.isEmpty {
                 Divider()

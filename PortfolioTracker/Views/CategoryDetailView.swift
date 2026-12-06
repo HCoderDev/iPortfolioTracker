@@ -64,6 +64,7 @@ struct CategoryDetailView: View {
     @State private var showManageSubCategories = false
     @State private var showAllocationSheet = false
     @State private var showAddAssetSheet = false
+    @State private var showAddBankSheet = false
     @State private var assetToEdit: Asset?
     @State private var showImportSheet = false
     @State private var importMode: ImportMode = .transactions
@@ -236,6 +237,19 @@ struct CategoryDetailView: View {
             }
         }
         
+        if category.isBankCategory {
+            let activeBanks = category.bankAccounts.filter { $0.status != .archived }
+            for bank in activeBanks {
+                let bal = bank.currentBalance.doubleValue
+                let fdVal = bank.totalActiveFDValue.doubleValue
+                let fdPrin = bank.activeFixedDeposits.reduce(Decimal.zero) { $0 + $1.principalAmount }.doubleValue
+                let bankInt = bank.passiveIncomeEntries.reduce(Decimal.zero) { $0 + $1.grossAmount }.doubleValue
+                totalInvested += bal + fdPrin
+                totalCurrentValue += bal + fdVal
+                totalLifetimeDividend += bankInt
+            }
+        }
+        
         let unrealizedGL = totalCurrentValue - totalInvested
         let totalPL = unrealizedGL + totalRealizedPL
         let xirr = XirrCalculator.calculateXirr(cashFlows: allCashFlows)
@@ -246,11 +260,19 @@ struct CategoryDetailView: View {
         let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
         let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
         
-        return activeAssets.compactMap { asset in
+        var slices = activeAssets.compactMap { asset -> PieSlice? in
             let value = isConversionActive ? PortfolioMetrics.currentValueInINR(for: asset, rate: rate) : PortfolioMetrics.currentValue(for: asset)
             return value > 0 ? PieSlice(label: asset.name, value: value) : nil
         }
-        .sorted(by: { $0.value > $1.value })
+        if category.isBankCategory {
+            for bank in category.bankAccounts where bank.status != .archived {
+                let total = (bank.currentBalance + bank.totalActiveFDValue).doubleValue
+                if total > 0 {
+                    slices.append(PieSlice(label: bank.displayTitle, value: total))
+                }
+            }
+        }
+        return slices.sorted(by: { $0.value > $1.value })
     }
     
     private var subCategoryAllocation: [PieSlice] {
@@ -364,8 +386,9 @@ struct CategoryDetailView: View {
                 .padding(14)
                 .modifier(AppTheme.cardStyle())
                 
-                // CMP Auto Update Card
-                VStack(alignment: .leading, spacing: 12) {
+                // CMP Auto Update Card (non-bank categories only)
+                if !category.isBankCategory {
+                    VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .foregroundStyle(category.cmpConfig.isEnabled ? AppTheme.gain : .secondary)
@@ -437,6 +460,7 @@ struct CategoryDetailView: View {
                 }
                 .padding(14)
                 .modifier(AppTheme.cardStyle())
+                }
                 
                 // Passive Income Rules Card
                 VStack(alignment: .leading, spacing: 10) {
@@ -569,17 +593,29 @@ struct CategoryDetailView: View {
                     TimelineChartView(assets: allAssets, currencyCode: isConversionActive ? "INR" : category.currencyCode)
                 }
                 
-                // Holding Age Distribution Card (For unitized assets: Indian MFs, Indian Stocks, US Stocks)
-                HoldingAgeDistributionCard(
-                    assets: activeAssets,
-                    title: "\(category.name) Holding Age Distribution",
-                    currencyCode: isConversionActive ? "INR" : category.currencyCode,
-                    displayInINR: isConversionActive,
-                    currentRate: rate
-                )
-                .padding(.horizontal)
+                // Holding Age Distribution Card (For unitized equity/MF assets)
+                if !category.isBankCategory {
+                    HoldingAgeDistributionCard(
+                        assets: activeAssets,
+                        title: "\(category.name) Holding Age Distribution",
+                        currencyCode: isConversionActive ? "INR" : category.currencyCode,
+                        displayInINR: isConversionActive,
+                        currentRate: rate
+                    )
+                    .padding(.horizontal)
+                }
+                
+                // Dedicated Bank Accounts & Nested FDs/RDs Section (when category isBankCategory)
+                if category.isBankCategory {
+                    BankCategoryDetailSection(
+                        category: category,
+                        bankAccounts: category.bankAccounts,
+                        searchText: searchText
+                    )
+                }
                 
                 // Assets Header with View Mode (Subcategory vs All Assets), Sort Menu, and Sold-Off Toggle
+                if !category.isBankCategory || !allAssets.isEmpty {
                 VStack(spacing: 10) {
                     HStack(alignment: .center) {
                         Text("Assets (\(activeAssets.count) active\(soldOffAssets.isEmpty ? "" : ", \(soldOffAssets.count) sold"))")
@@ -751,6 +787,7 @@ struct CategoryDetailView: View {
                         }
                     }
                 }
+                } // end if !category.isBankCategory || !allAssets.isEmpty
                 
                 Spacer(minLength: 32)
             }
@@ -805,7 +842,11 @@ struct CategoryDetailView: View {
                     }
 
                     Button {
-                        showAddAssetSheet = true
+                        if category.isBankCategory {
+                            showAddBankSheet = true
+                        } else {
+                            showAddAssetSheet = true
+                        }
                     } label: {
                         Image(systemName: "plus.circle.fill")
                     }
@@ -844,6 +885,9 @@ struct CategoryDetailView: View {
         }
         .sheet(isPresented: $showAddAssetSheet) {
             AssetFormSheet(asset: nil, categories: categories, initialCategory: category)
+        }
+        .sheet(isPresented: $showAddBankSheet) {
+            BankAccountFormSheet(accountToEdit: nil, defaultCategory: category)
         }
         .sheet(item: $assetToEdit) { asset in
             AssetFormSheet(asset: asset, categories: categories)

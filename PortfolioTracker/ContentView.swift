@@ -10,6 +10,8 @@ import SwiftData
 
 enum NavigationItem: String, CaseIterable, Identifiable {
     case dashboard = "Dashboard"
+    case banking = "Banking"
+    case expenses = "Expenses"
     case assets = "Assets"
     case categories = "Categories"
     case flows = "Flows & Cash"
@@ -28,6 +30,8 @@ enum NavigationItem: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .dashboard: return "chart.pie.fill"
+        case .banking: return "building.columns.circle.fill"
+        case .expenses: return "bag.fill"
         case .assets: return "chart.line.uptrend.xyaxis"
         case .categories: return "square.grid.2x2.fill"
         case .flows: return "arrow.up.arrow.down.circle.fill"
@@ -108,6 +112,14 @@ struct ContentView: View {
                                 Label("Assets", systemImage: "chart.line.uptrend.xyaxis")
                             }
                             .tag(4)
+                            
+                            NavigationStack {
+                                BankingModuleView()
+                            }
+                            .tabItem {
+                                Label("Banking", systemImage: "building.columns.circle.fill")
+                            }
+                            .tag(5)
                         }
                         .tint(AppTheme.accent)
                     } else {
@@ -146,6 +158,10 @@ struct ContentView: View {
         switch item {
         case .dashboard:
             DashboardView()
+        case .banking:
+            BankingModuleView()
+        case .expenses:
+            ExpensesDashboardView()
         case .assets:
             AssetListView()
         case .categories:
@@ -182,13 +198,22 @@ struct SidebarView: View {
     @Query(sort: \Category.name) private var categories: [Category]
     @Query(sort: \Asset.name) private var assets: [Asset]
     @Query(sort: \Currency.code) private var currencies: [Currency]
+    @Query(sort: \BankAccount.nickname) private var bankAccounts: [BankAccount]
+    @Query(sort: \FixedDeposit.maturityDate) private var fixedDeposits: [FixedDeposit]
+    @Query(sort: \CreditCard.cardName) private var creditCards: [CreditCard]
     
     private var totalNetworth: Double {
-        assets.reduce(0.0) { sum, asset in
+        let assetsTotal = assets.reduce(0.0) { sum, asset in
             guard let cat = asset.category else { return sum }
             let rate = PortfolioMetrics.currentInrExchangeRate(for: cat, currencies: currencies)
             return sum + PortfolioMetrics.currentValueInINR(for: asset, rate: rate)
         }
+        let bankingTotal = BankingPortfolioIntegration.totalBankingAssetsINR(
+            accounts: bankAccounts,
+            fixedDeposits: fixedDeposits,
+            creditCards: creditCards
+        )
+        return assetsTotal + bankingTotal
     }
     
     private var fiSummaryText: String {
@@ -262,6 +287,12 @@ struct SidebarView: View {
             Section("OVERVIEW") {
                 NavigationLink(value: NavigationItem.dashboard) {
                     Label("Dashboard", systemImage: NavigationItem.dashboard.icon)
+                }
+                NavigationLink(value: NavigationItem.banking) {
+                    Label("Banking & FDs", systemImage: NavigationItem.banking.icon)
+                }
+                NavigationLink(value: NavigationItem.expenses) {
+                    Label("Expenses", systemImage: NavigationItem.expenses.icon)
                 }
                 NavigationLink(value: NavigationItem.assets) {
                     Label("All Assets", systemImage: NavigationItem.assets.icon)
@@ -475,6 +506,18 @@ struct SplashScreenView: View {
         PortfolioSnapshot.self,
         CategorySnapshot.self,
         AssetSnapshot.self,
+        BankInstitution.self,
+        BankAccount.self,
+        BankTransaction.self,
+        FixedDeposit.self,
+        FDInterestTransaction.self,
+        FDMaturityInstruction.self,
+        FDRenewalHistory.self,
+        PassiveIncomeEntry.self,
+        ExpenseCategory.self,
+        ExpenseEntry.self,
+        CreditCard.self,
+        CreditCardTransaction.self,
     ]
     
     ContentView()

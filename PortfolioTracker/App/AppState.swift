@@ -120,5 +120,17 @@ final class AppState: ObservableObject {
         PortfolioSnapshot.self,
         CategorySnapshot.self,
         AssetSnapshot.self,
+        BankInstitution.self,
+        BankAccount.self,
+        BankTransaction.self,
+        FixedDeposit.self,
+        FDInterestTransaction.self,
+        FDMaturityInstruction.self,
+        FDRenewalHistory.self,
+        PassiveIncomeEntry.self,
+        ExpenseCategory.self,
+        ExpenseEntry.self,
+        CreditCard.self,
+        CreditCardTransaction.self,
     ]
 }

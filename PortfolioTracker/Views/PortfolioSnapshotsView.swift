@@ -15,6 +15,8 @@ struct PortfolioSnapshotsView: View {
     @Query(sort: \Category.name) private var categories: [Category]
     @Query(sort: \Asset.name) private var allAssets: [Asset]
     @Query(sort: \Currency.code) private var currencies: [Currency]
+    @Query(sort: \BankAccount.nickname) private var bankAccounts: [BankAccount]
+    @Query(sort: \FixedDeposit.maturityDate) private var fixedDeposits: [FixedDeposit]
     
     @State private var showCreateSheet = false
     @State private var snapshotToDelete: PortfolioSnapshot?
@@ -200,6 +202,8 @@ struct PortfolioSnapshotsView: View {
                 categories: categories,
                 allAssets: allAssets,
                 currencies: currencies,
+                bankAccounts: bankAccounts,
+                fixedDeposits: fixedDeposits,
                 onSave: { date, note in
                     takeSnapshot(date: date, note: note)
                 }
@@ -371,6 +375,85 @@ struct PortfolioSnapshotsView: View {
             }
         }
         
+        // 3. Process Banking Accounts & Fixed Deposits
+        let activeBankSnaps: [AssetSnapshot] = bankAccounts
+            .filter { $0.status != .archived }
+            .compactMap { acc in
+                let bal = BankingCalculator.accountBalance(for: acc, asOf: date).doubleValue
+                guard bal > 0 else { return nil }
+                return AssetSnapshot(
+                    assetName: acc.displayTitle,
+                    units: 1.0,
+                    currentPrice: bal,
+                    investedValue: bal,
+                    currentValue: bal,
+                    investedValueINR: bal,
+                    currentValueINR: bal
+                )
+            }
+        
+        if !activeBankSnaps.isEmpty {
+            let bankTotal = activeBankSnaps.reduce(0.0) { $0 + $1.currentValueINR }
+            overallCurrentValueINR += bankTotal
+            overallInvestedINR += bankTotal
+            let bankCatSnap = CategorySnapshot(
+                categoryName: "Bank Accounts",
+                currencyCode: "INR",
+                investedValue: bankTotal,
+                currentValue: bankTotal,
+                exchangeRateToINR: 1.0,
+                investedValueINR: bankTotal,
+                currentValueINR: bankTotal,
+                portfolioSnapshot: newSnapshot
+            )
+            for snap in activeBankSnaps {
+                snap.categorySnapshot = bankCatSnap
+                bankCatSnap.assetSnapshots.append(snap)
+                modelContext.insert(snap)
+            }
+            newSnapshot.categorySnapshots.append(bankCatSnap)
+            modelContext.insert(bankCatSnap)
+        }
+        
+        let fdSnaps: [AssetSnapshot] = fixedDeposits.compactMap { fd in
+            let val = BankingCalculator.currentFDValue(for: fd, asOf: date).doubleValue
+            guard val > 0 else { return nil }
+            let prin = fd.principalAmount.doubleValue
+            return AssetSnapshot(
+                assetName: fd.displayName,
+                units: 1.0,
+                currentPrice: val,
+                investedValue: prin,
+                currentValue: val,
+                investedValueINR: prin,
+                currentValueINR: val
+            )
+        }
+        
+        if !fdSnaps.isEmpty {
+            let fdValTotal = fdSnaps.reduce(0.0) { $0 + $1.currentValueINR }
+            let fdPrinTotal = fdSnaps.reduce(0.0) { $0 + $1.investedValueINR }
+            overallCurrentValueINR += fdValTotal
+            overallInvestedINR += fdPrinTotal
+            let fdCatSnap = CategorySnapshot(
+                categoryName: "Fixed Deposits",
+                currencyCode: "INR",
+                investedValue: fdPrinTotal,
+                currentValue: fdValTotal,
+                exchangeRateToINR: 1.0,
+                investedValueINR: fdPrinTotal,
+                currentValueINR: fdValTotal,
+                portfolioSnapshot: newSnapshot
+            )
+            for snap in fdSnaps {
+                snap.categorySnapshot = fdCatSnap
+                fdCatSnap.assetSnapshots.append(snap)
+                modelContext.insert(snap)
+            }
+            newSnapshot.categorySnapshots.append(fdCatSnap)
+            modelContext.insert(fdCatSnap)
+        }
+        
         newSnapshot.totalValueINR = overallCurrentValueINR
         newSnapshot.totalInvestedINR = overallInvestedINR
         
@@ -392,6 +475,8 @@ struct TakeSnapshotSheet: View {
     let categories: [Category]
     let allAssets: [Asset]
     let currencies: [Currency]
+    let bankAccounts: [BankAccount]
+    let fixedDeposits: [FixedDeposit]
     let onSave: (Date, String) -> Void
     
     @State private var snapshotDate = Date()
@@ -436,6 +521,12 @@ struct TakeSnapshotSheet: View {
             overallCurrentValueINR += currentValueINR
             overallInvestedINR += investedINR
         }
+        
+        let bankBal = BankingPortfolioIntegration.totalBankBalance(accounts: bankAccounts, asOf: snapshotDate).doubleValue
+        let fdVal = BankingPortfolioIntegration.totalFDCurrentValue(fixedDeposits: fixedDeposits, asOf: snapshotDate).doubleValue
+        let fdPrin = BankingPortfolioIntegration.totalFDPrincipal(fixedDeposits: fixedDeposits, asOf: snapshotDate).doubleValue
+        overallCurrentValueINR += bankBal + fdVal
+        overallInvestedINR += bankBal + fdPrin
         
         return (overallCurrentValueINR, overallInvestedINR)
     }

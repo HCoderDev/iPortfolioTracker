@@ -1,0 +1,224 @@
+//
+//  ConsolidatedPassiveIncomeSection.swift
+//  PortfolioTracker
+//
+//  Consolidated passive income analytics across Bank Savings Interest, FD Interest,
+//  Bond Interest, Dividend Income, REIT Distributions, and Other Investment Income.
+//
+
+import SwiftUI
+import Charts
+
+struct ConsolidatedPassiveIncomeSection: View {
+    let bankEntries: [PassiveIncomeEntry]
+    let assetTransactions: [AssetTransaction]
+    let currencies: [Currency]
+    
+    @State private var isExpanded = true
+    
+    private var records: [ConsolidatedIncomeRecord] {
+        BankingPortfolioIntegration.consolidatedIncomeRecords(
+            bankEntries: bankEntries,
+            assetTransactions: assetTransactions,
+            currencies: currencies
+        )
+    }
+    
+    private var now: Date { Date() }
+    private var calendar: Calendar { Calendar.current }
+    
+    private var thisMonthTotal: Double {
+        let yr = calendar.component(.year, from: now)
+        let mo = calendar.component(.month, from: now)
+        return records.filter {
+            calendar.component(.year, from: $0.date) == yr &&
+            calendar.component(.month, from: $0.date) == mo
+        }.reduce(0.0) { $0 + $1.grossAmountINR }
+    }
+    
+    private var thisQuarterTotal: Double {
+        let curQ = (calendar.component(.month, from: now) - 1) / 3
+        let yr = calendar.component(.year, from: now)
+        return records.filter {
+            let m = calendar.component(.month, from: $0.date)
+            return calendar.component(.year, from: $0.date) == yr && ((m - 1) / 3) == curQ
+        }.reduce(0.0) { $0 + $1.grossAmountINR }
+    }
+    
+    private var currentFY: String {
+        BankingCalculator.indianFinancialYear(for: now)
+    }
+    
+    private var previousFY: String {
+        let startYr = BankingCalculator.indianFYStartYear(for: now) - 1
+        return String(format: "FY %d-%02d", startYr, (startYr + 1) % 100)
+    }
+    
+    private var currentFYTotal: Double {
+        records.filter { $0.financialYear == currentFY }.reduce(0.0) { $0 + $1.grossAmountINR }
+    }
+    
+    private var previousFYTotal: Double {
+        records.filter { $0.financialYear == previousFY }.reduce(0.0) { $0 + $1.grossAmountINR }
+    }
+    
+    private var lifetimeTotal: Double {
+        records.reduce(0.0) { $0 + $1.grossAmountINR }
+    }
+    
+    private var averageMonthlyLifetime: Double {
+        guard let earliest = records.map({ $0.date }).min() else { return 0.0 }
+        let months = max(1, (calendar.dateComponents([.month], from: earliest, to: now).month ?? 0) + 1)
+        return lifetimeTotal / Double(months)
+    }
+    
+    private var fyGrowthRatePercent: Double? {
+        guard previousFYTotal > 0 else { return nil }
+        return ((currentFYTotal - previousFYTotal) / previousFYTotal) * 100.0
+    }
+    
+    private var categoryBreakdown: [(category: ConsolidatedPassiveIncomeCategory, total: Double)] {
+        ConsolidatedPassiveIncomeCategory.allCases.map { cat in
+            let sum = records.filter { $0.category == cat }.reduce(0.0) { $0 + $1.grossAmountINR }
+            return (cat, sum)
+        }.filter { $0.total > 0 }
+    }
+    
+    private var fyComparisonRows: [(fy: String, bankInterest: Double, investmentIncome: Double, total: Double)] {
+        let fys = Set(records.map { $0.financialYear }).sorted()
+        return fys.map { fy in
+            let fyRecs = records.filter { $0.financialYear == fy }
+            let bankSum = fyRecs.filter { $0.isBankingModuleEntry }.reduce(0.0) { $0 + $1.grossAmountINR }
+            let invSum = fyRecs.filter { !$0.isBankingModuleEntry }.reduce(0.0) { $0 + $1.grossAmountINR }
+            return (fy, bankSum, invSum, bankSum + invSum)
+        }
+    }
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("CONSOLIDATED PASSIVE INCOME")
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(1.1)
+                            .foregroundStyle(AppTheme.accent)
+                        Text("All Sources (Banking + Investments)")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                    }
+                    Spacer()
+                    Text("₹\(lifetimeTotal.formattedCompact)")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(AppTheme.profit)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            
+            if isExpanded {
+                Divider()
+                
+                // KPI Metrics Grid
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    metricTile("This Month", "₹\(thisMonthTotal.formattedCompact)")
+                    metricTile("This Quarter", "₹\(thisQuarterTotal.formattedCompact)")
+                    metricTile(currentFY, "₹\(currentFYTotal.formattedCompact)")
+                    metricTile("Avg Monthly", "₹\(averageMonthlyLifetime.formattedCompact)")
+                    metricTile("Lifetime", "₹\(lifetimeTotal.formattedCompact)")
+                    metricTile(
+                        "FY Growth",
+                        fyGrowthRatePercent.map { String(format: "%+.1f%%", $0) } ?? "N/A",
+                        valueColor: (fyGrowthRatePercent ?? 0) >= 0 ? AppTheme.profit : AppTheme.loss
+                    )
+                }
+                
+                // 6-Category Consolidated Breakdown
+                if !categoryBreakdown.isEmpty {
+                    Divider()
+                    Text("Income by Category (Lifetime)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                    
+                    ForEach(categoryBreakdown, id: \.category.id) { item in
+                        let pct = lifetimeTotal > 0 ? (item.total / lifetimeTotal) * 100.0 : 0.0
+                        HStack {
+                            Text(item.category.rawValue)
+                                .font(.caption.weight(.medium))
+                            Spacer()
+                            Text("\(pct.formatted1)%")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text("₹\(item.total.formattedComma)")
+                                .font(.caption.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.profit)
+                        }
+                    }
+                }
+                
+                // Financial-Year Comparison Chart
+                if !fyComparisonRows.isEmpty {
+                    Divider()
+                    Text("Financial-Year Comparison (Apr–Mar)")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                    
+                    Chart(fyComparisonRows, id: \.fy) { row in
+                        BarMark(
+                            x: .value("FY", row.fy),
+                            y: .value("Bank Interest", row.bankInterest)
+                        )
+                        .foregroundStyle(AppTheme.accent)
+                        
+                        BarMark(
+                            x: .value("FY", row.fy),
+                            y: .value("Investments", row.investmentIncome)
+                        )
+                        .foregroundStyle(AppTheme.profit)
+                    }
+                    .chartForegroundStyleScale([
+                        "Bank Interest": AppTheme.accent,
+                        "Investments": AppTheme.profit
+                    ])
+                    .chartLegend(position: .bottom)
+                    .chartYAxis {
+                        AxisMarks { val in
+                            AxisGridLine()
+                            if let d = val.as(Double.self) {
+                                AxisValueLabel { Text(d.formattedCompactChart(currencyCode: "INR")).font(.caption2) }
+                            }
+                        }
+                    }
+                    .frame(height: 170)
+                }
+            }
+        }
+        .modifier(AppTheme.cardStyle())
+    }
+    
+    private func metricTile(_ title: String, _ value: String, valueColor: Color = .primary) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(valueColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(Color(.tertiarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}

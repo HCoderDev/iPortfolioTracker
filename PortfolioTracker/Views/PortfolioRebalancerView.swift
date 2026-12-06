@@ -13,6 +13,7 @@ struct PortfolioRebalancerView: View {
     @Query(sort: \Category.name) private var categories: [Category]
     @Query(sort: \Asset.name) private var allAssets: [Asset]
     @Query(sort: \Currency.code) private var currencies: [Currency]
+    @Query(sort: \BankAccount.nickname) private var bankAccounts: [BankAccount]
     
     @State private var showTargetAllocationSheet = false
     @State private var showSubCategoryAllocationSheet = false
@@ -29,6 +30,11 @@ struct PortfolioRebalancerView: View {
                 let units = PortfolioMetrics.totalUnits(for: asset)
                 guard units > 0 else { continue }
                 sumVal += PortfolioMetrics.currentValue(for: asset) * rate
+            }
+            if category.isBankCategory {
+                for bank in bankAccounts where bank.category?.persistentModelID == category.persistentModelID && bank.status != .archived {
+                    sumVal += (bank.currentBalance + bank.totalActiveFDValue).doubleValue
+                }
             }
             dict[category.persistentModelID] = sumVal
         }
