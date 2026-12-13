@@ -151,14 +151,21 @@ struct CategoryRow: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         
-                        if let updatedDate = category.lastUpdatedDate {
+                        if !category.assets.isEmpty {
+                            let activeAssets = category.assets.filter { !PortfolioMetrics.isSoldOff($0) }
+                            let scope = activeAssets.isEmpty ? category.assets : activeAssets
+                            let updatedDates = scope.compactMap { $0.lastUpdatedDate }
+                            let summaryText = updatedDates.max().map {
+                                "Assets updated: \(updatedDates.count)/\(scope.count) · Latest: \($0.minimalFreshnessText)"
+                            } ?? "Assets updated: 0/\(scope.count)"
+                            
                             HStack(spacing: 4) {
                                 Image(systemName: "clock.arrow.circlepath")
-                                    .font(.system(size: 10))
-                                Text("Data updated up to: \(updatedDate.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(.system(size: 11, weight: .medium))
+                                    .font(.system(size: 9))
+                                Text(summaryText)
+                                    .font(.system(size: 10, weight: .medium))
                             }
-                            .foregroundStyle(AppTheme.accent)
+                            .foregroundStyle(updatedDates.isEmpty ? Color.secondary : AppTheme.accent)
                         }
                     }
                     
@@ -208,8 +215,6 @@ struct CategoryFormSheet: View {
     @State private var isBank: Bool = false
     @State private var ltcgThresholdMonths: Int = 12
     @State private var selectedPassiveTypes: Set<String> = []
-    @State private var hasUpdatedDate: Bool = false
-    @State private var lastUpdatedDate: Date = Date()
     @State private var showCmpConfigSheet: Bool = false
     
     private var defaultCurrency: Currency? {
@@ -292,31 +297,6 @@ struct CategoryFormSheet: View {
                     }
                 }
                 
-                Section("Data Freshness / Updated Up To") {
-                    Toggle("Track Last Updated Date", isOn: $hasUpdatedDate)
-                        .tint(AppTheme.accent)
-                    
-                    if hasUpdatedDate {
-                        DatePicker(
-                            "Data Updated Up To",
-                            selection: $lastUpdatedDate,
-                            displayedComponents: [.date, .hourAndMinute]
-                        )
-                        
-                        Button {
-                            lastUpdatedDate = Date()
-                        } label: {
-                            HStack {
-                                Image(systemName: "clock.arrow.circlepath")
-                                Text("Set to Current Date & Time Today")
-                            }
-                            .font(.caption.weight(.semibold))
-                        }
-                        .buttonStyle(.borderless)
-                        .tint(AppTheme.accent)
-                    }
-                }
-                
                 if let cat = category {
                     Section("CMP Auto Update") {
                         HStack {
@@ -371,21 +351,12 @@ struct CategoryFormSheet: View {
                     isIndividualEquity = isBank ? false : (category.isIndividualEquity ?? false)
                     ltcgThresholdMonths = category.ltcgMonths
                     selectedPassiveTypes = category.passiveTransactionTypes
-                    if let date = category.lastUpdatedDate {
-                        hasUpdatedDate = true
-                        lastUpdatedDate = date
-                    } else {
-                        hasUpdatedDate = false
-                        lastUpdatedDate = Date()
-                    }
                 } else {
                     selectedCurrencyCode = defaultCurrency?.code ?? ""
                     isIndividualEquity = false
                     isBank = false
                     ltcgThresholdMonths = 12
                     selectedPassiveTypes = Set(Category(name: name, currencyCode: selectedCurrencyCode).allowedPassiveTransactionTypes().map { $0.id })
-                    hasUpdatedDate = true
-                    lastUpdatedDate = Date()
                 }
             }
         }
@@ -394,8 +365,6 @@ struct CategoryFormSheet: View {
     private func save() {
         let trimmedName = name.trimmingCharacters(in: .whitespaces)
         guard !trimmedName.isEmpty, !selectedCurrencyCode.isEmpty else { return }
-        
-        let finalUpdatedDate = hasUpdatedDate ? lastUpdatedDate : nil
         
         let resolvedIsBank = isBank
         let resolvedIsEquity = resolvedIsBank ? false : isIndividualEquity
@@ -407,7 +376,6 @@ struct CategoryFormSheet: View {
             category.isIndividualEquity = resolvedIsEquity
             category.ltcgThresholdMonths = ltcgThresholdMonths
             category.passiveTransactionTypes = selectedPassiveTypes
-            category.lastUpdatedDate = finalUpdatedDate
             if resolvedIsBank {
                 _ = try? BankingService.ensureDefaultCashInHandAccount(for: category, in: modelContext)
             }
@@ -417,7 +385,6 @@ struct CategoryFormSheet: View {
                 currencyCode: selectedCurrencyCode,
                 isIndividualEquity: resolvedIsEquity,
                 isBank: resolvedIsBank,
-                lastUpdatedDate: finalUpdatedDate,
                 ltcgThresholdMonths: ltcgThresholdMonths
             )
             newCategory.passiveTransactionTypes = selectedPassiveTypes

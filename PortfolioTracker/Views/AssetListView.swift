@@ -271,6 +271,8 @@ struct AssetRowContent: View {
             Text(subtitleText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            
+            AssetLastUpdatedBadge(asset: asset, prefix: "Updated:")
         }
     }
 }
@@ -310,6 +312,8 @@ struct AssetFormSheet: View {
     @State private var policyNumber: String = ""
     @State private var institutionName: String = ""
     @State private var isCompleted: Bool = false
+    @State private var hasUpdatedDate: Bool = false
+    @State private var lastUpdatedDate: Date = Date()
     
     var body: some View {
         NavigationStack {
@@ -455,6 +459,31 @@ struct AssetFormSheet: View {
                     }
                 }
                 
+                Section("Data Freshness / Updated Up To") {
+                    Toggle("Track Last Updated Date", isOn: $hasUpdatedDate)
+                        .tint(AppTheme.accent)
+                    
+                    if hasUpdatedDate {
+                        DatePicker(
+                            "Data Updated Up To",
+                            selection: $lastUpdatedDate,
+                            displayedComponents: [.date, .hourAndMinute]
+                        )
+                        
+                        Button {
+                            lastUpdatedDate = Date()
+                        } label: {
+                            HStack {
+                                Image(systemName: "clock.arrow.circlepath")
+                                Text("Set to Current Date & Time Today")
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderless)
+                        .tint(AppTheme.accent)
+                    }
+                }
+                
                 if asset != nil {
                     Section {
                         Button("Delete Asset", role: .destructive) {
@@ -500,8 +529,19 @@ struct AssetFormSheet: View {
                     premiumTermYearsStr = asset.premiumTermYears > 0 ? "\(asset.premiumTermYears)" : ""
                     policyNumber = asset.policyNumber
                     institutionName = asset.institutionName
-                } else if let initialCategory = initialCategory {
-                    selectedCategory = initialCategory
+                    if let date = asset.lastUpdatedDate {
+                        hasUpdatedDate = true
+                        lastUpdatedDate = date
+                    } else {
+                        hasUpdatedDate = false
+                        lastUpdatedDate = Date()
+                    }
+                } else {
+                    if let initialCategory = initialCategory {
+                        selectedCategory = initialCategory
+                    }
+                    hasUpdatedDate = true
+                    lastUpdatedDate = Date()
                 }
             }
         }
@@ -557,6 +597,7 @@ struct AssetFormSheet: View {
         targetAsset.premiumTermYears = premiumTerm
         targetAsset.policyNumber = policyNumber
         targetAsset.institutionName = institutionName
+        targetAsset.lastUpdatedDate = hasUpdatedDate ? lastUpdatedDate : nil
         
         if selectedHoldingType.isNonUnitized {
             if currentBalance > 0 {

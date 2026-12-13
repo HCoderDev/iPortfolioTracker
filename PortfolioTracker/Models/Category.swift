@@ -15,7 +15,6 @@ final class Category {
     var isIndividualEquity: Bool? = false
     var isBank: Bool? = false
     var targetAllocation: Double? = 0.0
-    var lastUpdatedDate: Date? = nil
     var ltcgThresholdMonths: Int? = 12
     var passiveTransactionTypesRaw: String? = nil
     
@@ -209,7 +208,6 @@ final class Category {
         isIndividualEquity: Bool? = false,
         isBank: Bool? = false,
         targetAllocation: Double? = 0.0,
-        lastUpdatedDate: Date? = nil,
         ltcgThresholdMonths: Int? = 12
     ) {
         self.name = name
@@ -220,7 +218,6 @@ final class Category {
         self.isBank = resolvedIsBank
         self.isIndividualEquity = resolvedIsBank ? false : (isIndividualEquity ?? false)
         self.targetAllocation = targetAllocation
-        self.lastUpdatedDate = lastUpdatedDate
         self.ltcgThresholdMonths = ltcgThresholdMonths
     }
 }

@@ -243,15 +243,13 @@ final class BulkCmpProcessor: ObservableObject {
                 if let pDate = item.priceDate {
                     item.asset.externalCmpDate = pDate
                 }
-                item.asset.cmpLastRetrievedAt = item.retrievedAt ?? Date()
+                let now = item.retrievedAt ?? Date()
+                item.asset.cmpLastRetrievedAt = now
+                item.asset.lastUpdatedDate = now
                 appliedCount += 1
             } else {
                 skippedCount += 1
             }
-        }
-        
-        if appliedCount > 0 {
-            category.lastUpdatedDate = Date()
         }
         
         do {

@@ -68,8 +68,6 @@ struct CategoryDetailView: View {
     @State private var assetToEdit: Asset?
     @State private var showImportSheet = false
     @State private var importMode: ImportMode = .transactions
-    @State private var showUpdateDatePicker = false
-    @State private var customDateInput = Date()
     @State private var selectedXirrMode: XirrMode = .lifetime
     @State private var showBulkCmpSheet = false
     @State private var showCmpConfigSheet = false
@@ -321,71 +319,6 @@ struct CategoryDetailView: View {
                 // Summary Card
                 summaryCard(data: data)
                 
-                // Data Freshness / Last Updated Card
-                HStack(spacing: 12) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.title3)
-                        .foregroundStyle(AppTheme.accent)
-                        .frame(width: 36, height: 36)
-                        .background(AppTheme.accent.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("DATA UPDATED UP TO")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.secondary)
-                        
-                        if let updatedDate = category.lastUpdatedDate {
-                            Text(updatedDate.formatted(date: .abbreviated, time: .shortened))
-                                .font(.system(size: 14, weight: .bold, design: .rounded))
-                                .foregroundStyle(.primary)
-                        } else {
-                            Text("Not set yet")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    
-                    Spacer()
-                    
-                    Menu {
-                        Button {
-                            category.lastUpdatedDate = Date()
-                        } label: {
-                            Label("Mark Updated Today", systemImage: "checkmark.circle.fill")
-                        }
-                        
-                        Button {
-                            customDateInput = category.lastUpdatedDate ?? Date()
-                            showUpdateDatePicker = true
-                        } label: {
-                            Label("Choose Specific Date...", systemImage: "calendar")
-                        }
-                        
-                        if category.lastUpdatedDate != nil {
-                            Button(role: .destructive) {
-                                category.lastUpdatedDate = nil
-                            } label: {
-                                Label("Clear Updated Date", systemImage: "xmark.circle")
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("Update Date")
-                                .font(.caption.weight(.semibold))
-                            Image(systemName: "chevron.down")
-                                .font(.caption2)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(AppTheme.accent.opacity(0.12))
-                        .foregroundStyle(AppTheme.accent)
-                        .clipShape(Capsule())
-                    }
-                }
-                .padding(14)
-                .modifier(AppTheme.cardStyle())
-                
                 // CMP Auto Update Card (non-bank categories only)
                 if !category.isBankCategory {
                     VStack(alignment: .leading, spacing: 12) {
@@ -598,7 +531,7 @@ struct CategoryDetailView: View {
                     HoldingAgeDistributionCard(
                         assets: activeAssets,
                         title: "\(category.name) Holding Age Distribution",
-                        currencyCode: isConversionActive ? "INR" : category.currencyCode,
+                        currencyCode: category.currencyCode,
                         displayInINR: isConversionActive,
                         currentRate: rate
                     )
@@ -894,42 +827,6 @@ struct CategoryDetailView: View {
         }
         .sheet(isPresented: $showImportSheet) {
             FileImportWizardView(initialCategory: category, initialMode: importMode)
-        }
-        .sheet(isPresented: $showUpdateDatePicker) {
-            NavigationStack {
-                Form {
-                    Section("Select Data Updated Date") {
-                        DatePicker(
-                            "Updated Up To",
-                            selection: $customDateInput,
-                            displayedComponents: [.date, .hourAndMinute]
-                        )
-                        
-                        Button {
-                            customDateInput = Date()
-                        } label: {
-                            HStack {
-                                Image(systemName: "clock.arrow.circlepath")
-                                Text("Set to Current Date & Time")
-                            }
-                            .font(.caption.weight(.semibold))
-                        }
-                    }
-                }
-                .navigationTitle("Update Category Date")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { showUpdateDatePicker = false }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") {
-                            category.lastUpdatedDate = customDateInput
-                            showUpdateDatePicker = false
-                        }
-                    }
-                }
-            }
         }
         .sheet(isPresented: $showBulkCmpSheet) {
             BulkCmpUpdateSheet(category: category)
@@ -1265,6 +1162,8 @@ struct CategoryAssetCardView: View {
             } else {
                 unitizedCardDetails
             }
+            
+            AssetLastUpdatedBadge(asset: asset, prefix: "Updated:")
         }
         .padding(14)
         .background(Color(.systemGray6))
@@ -1773,6 +1672,8 @@ struct SoldOffAssetCardView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            
+            AssetLastUpdatedBadge(asset: asset, prefix: "Updated:")
         }
         .padding(14)
         .background(Color(.systemGray6).opacity(0.6))

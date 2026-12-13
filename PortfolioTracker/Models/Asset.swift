@@ -115,6 +115,7 @@ final class Asset {
     var externalCmpSymbolRaw: String? = ""
     var externalCmpDateRaw: Date? = nil
     var cmpLastRetrievedAtRaw: Date? = nil
+    var lastUpdatedDateRaw: Date? = nil
     
     var externalCmpSymbol: String {
         get { externalCmpSymbolRaw ?? "" }
@@ -129,6 +130,11 @@ final class Asset {
     var cmpLastRetrievedAt: Date? {
         get { cmpLastRetrievedAtRaw }
         set { cmpLastRetrievedAtRaw = newValue }
+    }
+    
+    var lastUpdatedDate: Date? {
+        get { lastUpdatedDateRaw }
+        set { lastUpdatedDateRaw = newValue }
     }
     
     // Alternate statement names / aliases for automatic import matching

@@ -235,6 +235,10 @@ struct MarketAssetDetailView: View {
                 // Primary Market Metrics Hero Cards
                 heroCardsSection
                 
+                // Data Freshness / Last Updated Card
+                AssetLastUpdatedCard(asset: asset)
+                    .padding(.horizontal)
+                
                 // Navigation Tabs
                 Picker("View", selection: $selectedTab) {
                     ForEach(MarketTab.allCases) { tab in
@@ -342,6 +346,7 @@ struct MarketAssetDetailView: View {
             Button("Update") {
                 if let val = Double(priceInput), val >= 0 {
                     asset.currentPrice = val
+                    asset.lastUpdatedDate = Date()
                 }
             }
         } message: {

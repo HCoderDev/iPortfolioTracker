@@ -335,6 +335,8 @@ struct BulkAssetUpdateView: View {
                                                     Text("\(totalUnits.formatted2) units")
                                                         .font(.caption)
                                                         .foregroundStyle(.secondary)
+                                                    
+                                                    AssetLastUpdatedBadge(asset: asset, prefix: "Updated:")
                                                 }
                                                 
                                                 Spacer()
@@ -518,16 +520,13 @@ struct BulkAssetUpdateView: View {
     }
     
     private func saveAll() {
-        var updatedCategories = Set<PersistentIdentifier>()
+        let now = Date()
         for asset in assets {
             if let input = priceInputs[asset.persistentModelID],
                let newPrice = Double(input),
                abs(newPrice - asset.currentPrice) > 0.000001 {
                 asset.currentPrice = newPrice
-                if let cat = asset.category {
-                    updatedCategories.insert(cat.persistentModelID)
-                    cat.lastUpdatedDate = Date()
-                }
+                asset.lastUpdatedDate = now
             }
         }
         

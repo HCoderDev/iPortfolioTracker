@@ -255,6 +255,10 @@ struct HoldingAgeDistributionCard: View {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                                 .foregroundStyle(AppTheme.accent)
+                            
+                            Text("\(formatUnitsText(longTermUnits)) units")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
                         
                         Spacer()
@@ -318,39 +322,67 @@ struct HoldingAgeDistributionCard: View {
                 
                 // Age Distribution List Breakdown
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Age Distribution")
-                        .font(.caption)
-                        .fontWeight(.bold)
-                        .foregroundStyle(.secondary)
-                        .textCase(.uppercase)
+                    HStack {
+                        Text("Age Distribution")
+                            .font(.caption)
+                            .fontWeight(.bold)
+                            .foregroundStyle(.secondary)
+                            .textCase(.uppercase)
+                        Spacer()
+                        Text("Cash (Units × CMP) & Units")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                     
-                    VStack(spacing: 8) {
+                    VStack(spacing: 10) {
                         let displayStats = activeBucketStats
                         ForEach(displayStats) { stat in
-                            HStack {
-                                HStack(spacing: 8) {
-                                    Circle()
-                                        .fill(stat.bucket.themeColor)
-                                        .frame(width: 8, height: 8)
-                                    Text(stat.bucket.rawValue)
-                                        .font(.subheadline)
-                                        .foregroundStyle(stat.units > 0 ? .primary : .secondary)
-                                }
-                                
-                                Spacer()
-                                
-                                HStack(spacing: 8) {
-                                    if stat.value > 0 {
-                                        Text("(\(String(format: "%.1f%%", stat.percentage)))")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
+                            VStack(spacing: 6) {
+                                HStack(alignment: .center) {
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(stat.bucket.themeColor)
+                                            .frame(width: 8, height: 8)
+                                        Text(stat.bucket.rawValue)
+                                            .font(.subheadline)
+                                            .fontWeight(.medium)
+                                            .foregroundStyle(stat.units > 0 ? .primary : .secondary)
+                                        
+                                        if stat.percentage > 0 {
+                                            Text(String(format: "%.1f%%", stat.percentage))
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(stat.bucket.themeColor.opacity(0.14))
+                                                .clipShape(Capsule())
+                                        }
                                     }
                                     
-                                    Text(formatUnitsText(stat.units))
-                                        .font(.subheadline.monospacedDigit())
-                                        .fontWeight(stat.units > 0 ? .bold : .regular)
-                                        .foregroundStyle(stat.units > 0 ? .primary : .secondary)
+                                    Spacer()
+                                    
+                                    VStack(alignment: .trailing, spacing: 2) {
+                                        Text(formatCurrencyText(stat.value))
+                                            .font(.subheadline.monospacedDigit())
+                                            .fontWeight(stat.units > 0 ? .bold : .regular)
+                                            .foregroundStyle(stat.units > 0 ? .primary : .secondary)
+                                        
+                                        Text("\(formatUnitsText(stat.units)) units")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
+                                
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule()
+                                            .fill(Color.secondary.opacity(0.12))
+                                        Capsule()
+                                            .fill(stat.bucket.themeColor)
+                                            .frame(width: max(stat.percentage > 0 ? 4 : 0, geo.size.width * CGFloat(min(100, max(0, stat.percentage)) / 100.0)))
+                                    }
+                                }
+                                .frame(height: 5)
                             }
                             
                             if stat.bucket != displayStats.last?.bucket {

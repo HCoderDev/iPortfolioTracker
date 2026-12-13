@@ -253,7 +253,7 @@ struct IndividualCmpFetchSheet: View {
             asset.externalCmpDate = pDate
         }
         asset.cmpLastRetrievedAt = retrievedAt
-        asset.category?.lastUpdatedDate = Date()
+        asset.lastUpdatedDate = retrievedAt
         
         try? modelContext.save()
     }

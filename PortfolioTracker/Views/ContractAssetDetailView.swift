@@ -194,6 +194,10 @@ struct ContractAssetDetailView: View {
                 // Contract Metadata Banner (Interest Rate, Institution, Policy #, Maturity Date)
                 contractMetadataBanner
                 
+                // Data Freshness / Last Updated Card
+                AssetLastUpdatedCard(asset: asset)
+                    .padding(.horizontal)
+                
                 // Navigation Tabs
                 Picker("View", selection: $selectedTab) {
                     ForEach(ContractTab.allCases) { tab in

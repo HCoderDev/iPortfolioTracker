@@ -575,9 +575,11 @@ struct BulkCMPImportSheet: View {
     
     private func executeUpdate() {
         var count = 0
+        let now = Date()
         for item in matchedItems {
             guard !item.isAlreadyMatching else { continue }
             item.asset.currentPrice = item.newPrice
+            item.asset.lastUpdatedDate = now
             count += 1
         }
         

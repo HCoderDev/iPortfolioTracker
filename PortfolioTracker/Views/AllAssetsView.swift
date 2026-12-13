@@ -470,6 +470,11 @@ struct AdaptiveAllAssetsTableView: View {
                                 .foregroundStyle(.secondary)
                                 .frame(width: 120, alignment: .trailing)
                             
+                            Text("UPDATED")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 90, alignment: .trailing)
+                            
                             Text("ALLOC")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(.secondary)
@@ -536,6 +541,13 @@ struct AdaptiveAllAssetsTableView: View {
                                                 .lineLimit(1)
                                         }
                                         .frame(width: 120, alignment: .trailing)
+                                        
+                                        // Last Updated Column
+                                        HStack {
+                                            Spacer()
+                                            AssetLastUpdatedBadge(asset: row.asset, prefix: "")
+                                        }
+                                        .frame(width: 90, alignment: .trailing)
                                         
                                         Text("\(row.percentOfOverall.formatted2)%")
                                             .font(.system(size: 12, weight: .medium, design: .rounded))
@@ -724,6 +736,9 @@ struct CentralRecencyMatrixView: View {
                                         Text(PortfolioMetrics.lastInvestedFormattedText(for: asset))
                                             .font(.caption2.weight(.bold))
                                             .foregroundStyle(.primary)
+                                        Text("·")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                        AssetLastUpdatedBadge(asset: asset, prefix: "Updated:")
                                     }
                                 }
                                 

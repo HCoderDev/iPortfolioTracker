@@ -635,13 +635,17 @@ struct CategoryDashboardCard: View {
                 VStack(spacing: 8) {
                     ForEach(card.assets) { row in
                         NavigationLink(value: row.asset) {
-                            HStack {
-                                Text(row.asset.name)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.primary)
+                            HStack(alignment: .center, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(row.asset.name)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    
+                                    AssetLastUpdatedBadge(asset: row.asset, prefix: "Updated:")
+                                }
                                 
                                 Spacer()
-
                                 
                                 Text("\(currencySymbol)\(row.value.formattedCompact(currencyCode: currencyCode))")
                                     .font(.system(size: 13, weight: .semibold, design: .rounded))
