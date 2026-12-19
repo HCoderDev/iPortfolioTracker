@@ -68,7 +68,7 @@ final class Category {
         }
     }
     
-    func allowedPassiveTransactionTypes() -> [(id: String, name: String, icon: String)] {
+    func allowedPassiveTransactionTypes(includeExistingTransactions: Bool = true) -> [(id: String, name: String, icon: String)] {
         var holdingTypes: Set<HoldingType> = Set(assets.map { $0.holdingType })
         if holdingTypes.isEmpty {
             let lowerName = name.lowercased()
@@ -103,14 +103,16 @@ final class Category {
             }
         }
         
-        let catTx = assets.flatMap { $0.transactions }
-        for tx in catTx {
-            let raw = tx.rawType.uppercased()
-            if raw.contains("EMPLOYER") || raw.contains("EMPLOYEE") || raw.contains("BUY") || raw.contains("SELL") || raw.contains("CONTRIBUTION") || raw.contains("DEPOSIT") || raw.contains("MATURITY") || raw.contains("PREMIUM") {
-                continue
-            }
-            if (raw.contains("DIVIDEND") || raw.contains("INTEREST") || raw.contains("BONUS") || raw.contains("SURVIVAL") || raw.contains("COUPON") || raw.contains("RENT") || raw.contains("ROYALTY")) && !result.contains(where: { $0.id == raw }) {
-                result.append((id: raw, name: raw.capitalized, icon: "tag.fill"))
+        if includeExistingTransactions {
+            let catTx = assets.flatMap { $0.transactions }
+            for tx in catTx {
+                let raw = tx.rawType.uppercased()
+                if raw.contains("EMPLOYER") || raw.contains("EMPLOYEE") || raw.contains("BUY") || raw.contains("SELL") || raw.contains("CONTRIBUTION") || raw.contains("DEPOSIT") || raw.contains("MATURITY") || raw.contains("PREMIUM") {
+                    continue
+                }
+                if (raw.contains("DIVIDEND") || raw.contains("INTEREST") || raw.contains("BONUS") || raw.contains("SURVIVAL") || raw.contains("COUPON") || raw.contains("RENT") || raw.contains("ROYALTY")) && !result.contains(where: { $0.id == raw }) {
+                    result.append((id: raw, name: raw.capitalized, icon: "tag.fill"))
+                }
             }
         }
         
@@ -122,11 +124,14 @@ final class Category {
     }
     
     private static let emptyPassiveTypesSentinel = "__NONE__"
+    private static let knownDistinctPassiveTypeIds: Set<String> = [
+        "DIVIDEND", "INTEREST", "INTEREST_PAYOUT", "SURVIVAL_BENEFIT", "BONUS", "COUPON", "RENT", "ROYALTY"
+    ]
     
     var passiveTransactionTypes: Set<String> {
         get {
             guard let raw = passiveTransactionTypesRaw else {
-                return Set(allowedPassiveTransactionTypes().map { $0.id })
+                return Set(allowedPassiveTransactionTypes(includeExistingTransactions: false).map { $0.id })
             }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty || trimmed == Self.emptyPassiveTypesSentinel {
@@ -155,11 +160,15 @@ final class Category {
            clean == "MATURITY" || clean == "SURRENDER" || clean == "PREMIUM" {
             return false
         }
+        if passiveTransactionTypesRaw == nil {
+            return Self.knownDistinctPassiveTypeIds.contains(clean) ||
+                clean.contains("DIVIDEND") || clean.contains("INTEREST") || clean.contains("BONUS") ||
+                clean.contains("SURVIVAL") || clean.contains("COUPON") || clean.contains("RENT") || clean.contains("ROYALTY")
+        }
         let activeTypes = passiveTransactionTypes
         if activeTypes.isEmpty { return false }
         if activeTypes.contains(clean) { return true }
-        let knownIds = Set(allowedPassiveTransactionTypes().map { $0.id })
-        if knownIds.contains(clean) { return false }
+        if Self.knownDistinctPassiveTypeIds.contains(clean) { return false }
         return activeTypes.contains(where: { clean.contains($0) })
     }
     

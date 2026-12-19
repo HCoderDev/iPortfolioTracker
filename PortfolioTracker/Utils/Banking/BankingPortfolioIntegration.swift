@@ -207,6 +207,9 @@ enum BankingPortfolioIntegration {
         currencies: [Currency]
     ) -> [ConsolidatedIncomeRecord] {
         var records: [ConsolidatedIncomeRecord] = []
+        records.reserveCapacity(bankEntries.count + min(assetTransactions.count, 128))
+        let calendar = Calendar.current
+        var categoryRateCache: [PersistentIdentifier: Double] = [:]
         
         for entry in bankEntries {
             guard PassiveIncomePreferences.isBankIncomeEntryAllowed(entry) else { continue }
@@ -231,18 +234,23 @@ enum BankingPortfolioIntegration {
         }
         
         for tx in assetTransactions {
+            if tx.rawTypeRaw == nil && tx.type != .dividend {
+                continue
+            }
             let raw = tx.rawType.uppercased()
-            if raw.contains("EMPLOYER") || raw.contains("EMPLOYEE") || raw.contains("CONTRIBUTION") ||
-                raw == "BUY" || raw == "SELL" || raw == "DEPOSIT" || raw == "WITHDRAWAL" ||
-                raw == "MATURITY" || raw == "SURRENDER" || raw == "PREMIUM" {
+            if raw == "BUY" || raw == "SELL" || raw == "DEPOSIT" || raw == "WITHDRAWAL" ||
+                raw == "MATURITY" || raw == "SURRENDER" || raw == "PREMIUM" ||
+                raw.contains("EMPLOYER") || raw.contains("EMPLOYEE") || raw.contains("CONTRIBUTION") {
                 continue
             }
-            if tx.asset?.holdingType.isNonUnitized == true && tx.config.closesAsset {
+            let asset = tx.asset
+            if asset?.holdingType.isNonUnitized == true && tx.config.closesAsset {
                 continue
             }
+            let category = asset?.category
             let isPassive: Bool = {
-                if let cat = tx.asset?.category {
-                    return cat.isPassiveTransactionType(tx.rawType) || (tx.type == .dividend && cat.isPassiveTransactionType("DIVIDEND"))
+                if let cat = category {
+                    return cat.isPassiveTransactionType(raw) || (tx.type == .dividend && cat.isPassiveTransactionType("DIVIDEND"))
                 }
                 return raw.contains("DIVIDEND") || raw.contains("INTEREST") || raw.contains("COUPON") ||
                     raw.contains("BONUS") || raw.contains("SURVIVAL") || raw.contains("RENT") ||
@@ -252,9 +260,13 @@ enum BankingPortfolioIntegration {
             guard PassiveIncomePreferences.isTransactionTypeAllowed(tx) else { continue }
             
             let rate: Double = {
-                guard let cat = tx.asset?.category else { return 1.0 }
+                guard let cat = category else { return 1.0 }
                 if cat.currencyCode == "INR" { return 1.0 }
-                return tx.inrExchangeRate ?? PortfolioMetrics.currentInrExchangeRate(for: cat, currencies: currencies)
+                if let txRate = tx.inrExchangeRate { return txRate }
+                if let cached = categoryRateCache[cat.persistentModelID] { return cached }
+                let resolved = PortfolioMetrics.currentInrExchangeRate(for: cat, currencies: currencies)
+                categoryRateCache[cat.persistentModelID] = resolved
+                return resolved
             }()
             let rawAmt = (tx.units > 0 && tx.type == .dividend && tx.config.isUnitBased) ? (tx.units * tx.pricePerUnit) : tx.amount
             let amtINR = rawAmt * rate
@@ -263,10 +275,10 @@ enum BankingPortfolioIntegration {
                 ConsolidatedIncomeRecord(
                     id: "asset-\(tx.persistentModelID)",
                     date: tx.date,
-                    financialYear: BankingCalculator.indianFinancialYear(for: tx.date),
+                    financialYear: BankingCalculator.indianFinancialYear(for: tx.date, calendar: calendar),
                     category: classifyAssetTransaction(tx),
-                    sourceName: tx.asset?.name ?? "Investment",
-                    subtitle: "\(tx.asset?.category?.name ?? "General") · \(tx.rawType)",
+                    sourceName: asset?.name ?? "Investment",
+                    subtitle: "\(category?.name ?? "General") · \(tx.rawType)",
                     grossAmountINR: amtINR,
                     tdsAmountINR: 0,
                     netAmountINR: amtINR,

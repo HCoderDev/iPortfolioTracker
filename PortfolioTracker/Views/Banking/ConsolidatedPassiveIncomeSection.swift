@@ -23,87 +23,115 @@ struct ConsolidatedPassiveIncomeSection: View {
     @AppStorage(PassiveIncomePreferences.Keys.includeBankPeriodicFdInterest) private var includeBankPeriodicFdInterest = true
     @AppStorage(PassiveIncomePreferences.Keys.includeBankMaturityFdInterest) private var includeBankMaturityFdInterest = true
     
-    private var records: [ConsolidatedIncomeRecord] {
+    private struct AnalyticsSnapshot {
+        let thisMonthTotal: Double
+        let thisQuarterTotal: Double
+        let currentFY: String
+        let currentFYTotal: Double
+        let previousFYTotal: Double
+        let lifetimeTotal: Double
+        let averageMonthlyLifetime: Double
+        let fyGrowthRatePercent: Double?
+        let categoryBreakdown: [(category: ConsolidatedPassiveIncomeCategory, total: Double)]
+        let fyComparisonRows: [(fy: String, bankInterest: Double, investmentIncome: Double, total: Double)]
+    }
+    
+    private func computeAnalytics() -> AnalyticsSnapshot {
         _ = (includeDividends, includeInterest, includeEpfIncome, includeBenefitsAndOther,
              includeBankSavingsInterest, includeBankPeriodicFdInterest, includeBankMaturityFdInterest)
-        return BankingPortfolioIntegration.consolidatedIncomeRecords(
+        let records = BankingPortfolioIntegration.consolidatedIncomeRecords(
             bankEntries: bankEntries,
             assetTransactions: assetTransactions,
             currencies: currencies
         )
-    }
-    
-    private var now: Date { Date() }
-    private var calendar: Calendar { Calendar.current }
-    
-    private var thisMonthTotal: Double {
-        let yr = calendar.component(.year, from: now)
-        let mo = calendar.component(.month, from: now)
-        return records.filter {
-            calendar.component(.year, from: $0.date) == yr &&
-            calendar.component(.month, from: $0.date) == mo
-        }.reduce(0.0) { $0 + $1.grossAmountINR }
-    }
-    
-    private var thisQuarterTotal: Double {
-        let curQ = (calendar.component(.month, from: now) - 1) / 3
-        let yr = calendar.component(.year, from: now)
-        return records.filter {
-            let m = calendar.component(.month, from: $0.date)
-            return calendar.component(.year, from: $0.date) == yr && ((m - 1) / 3) == curQ
-        }.reduce(0.0) { $0 + $1.grossAmountINR }
-    }
-    
-    private var currentFY: String {
-        BankingCalculator.indianFinancialYear(for: now)
-    }
-    
-    private var previousFY: String {
-        let startYr = BankingCalculator.indianFYStartYear(for: now) - 1
-        return String(format: "FY %d-%02d", startYr, (startYr + 1) % 100)
-    }
-    
-    private var currentFYTotal: Double {
-        records.filter { $0.financialYear == currentFY }.reduce(0.0) { $0 + $1.grossAmountINR }
-    }
-    
-    private var previousFYTotal: Double {
-        records.filter { $0.financialYear == previousFY }.reduce(0.0) { $0 + $1.grossAmountINR }
-    }
-    
-    private var lifetimeTotal: Double {
-        records.reduce(0.0) { $0 + $1.grossAmountINR }
-    }
-    
-    private var averageMonthlyLifetime: Double {
-        guard let earliest = records.map({ $0.date }).min() else { return 0.0 }
-        let months = max(1, (calendar.dateComponents([.month], from: earliest, to: now).month ?? 0) + 1)
-        return lifetimeTotal / Double(months)
-    }
-    
-    private var fyGrowthRatePercent: Double? {
-        guard previousFYTotal > 0 else { return nil }
-        return ((currentFYTotal - previousFYTotal) / previousFYTotal) * 100.0
-    }
-    
-    private var categoryBreakdown: [(category: ConsolidatedPassiveIncomeCategory, total: Double)] {
-        ConsolidatedPassiveIncomeCategory.allCases.map { cat in
-            let sum = records.filter { $0.category == cat }.reduce(0.0) { $0 + $1.grossAmountINR }
-            return (cat, sum)
-        }.filter { $0.total > 0 }
-    }
-    
-    private var fyComparisonRows: [(fy: String, bankInterest: Double, investmentIncome: Double, total: Double)] {
-        let fys = Set(records.map { $0.financialYear }).sorted()
-        return fys.map { fy in
-            let fyRecs = records.filter { $0.financialYear == fy }
-            let bankSum = fyRecs.filter { $0.isBankingModuleEntry }.reduce(0.0) { $0 + $1.grossAmountINR }
-            let invSum = fyRecs.filter { !$0.isBankingModuleEntry }.reduce(0.0) { $0 + $1.grossAmountINR }
-            return (fy, bankSum, invSum, bankSum + invSum)
+        let now = Date()
+        let calendar = Calendar.current
+        let curYear = calendar.component(.year, from: now)
+        let curMonth = calendar.component(.month, from: now)
+        let curQuarter = (curMonth - 1) / 3
+        let currentFY = BankingCalculator.indianFinancialYear(for: now, calendar: calendar)
+        let prevStartYr = BankingCalculator.indianFYStartYear(for: now, calendar: calendar) - 1
+        let previousFY = String(format: "FY %d-%02d", prevStartYr, (prevStartYr + 1) % 100)
+        
+        var thisMonthTotal = 0.0
+        var thisQuarterTotal = 0.0
+        var currentFYTotal = 0.0
+        var previousFYTotal = 0.0
+        var lifetimeTotal = 0.0
+        var earliestDate: Date?
+        var catTotals: [ConsolidatedPassiveIncomeCategory: Double] = [:]
+        var fyMap: [String: (bank: Double, investment: Double)] = [:]
+        
+        for record in records {
+            let amt = record.grossAmountINR
+            lifetimeTotal += amt
+            if earliestDate == nil || record.date < earliestDate! {
+                earliestDate = record.date
+            }
+            
+            let recYear = calendar.component(.year, from: record.date)
+            let recMonth = calendar.component(.month, from: record.date)
+            if recYear == curYear {
+                if recMonth == curMonth {
+                    thisMonthTotal += amt
+                }
+                if ((recMonth - 1) / 3) == curQuarter {
+                    thisQuarterTotal += amt
+                }
+            }
+            
+            if record.financialYear == currentFY {
+                currentFYTotal += amt
+            } else if record.financialYear == previousFY {
+                previousFYTotal += amt
+            }
+            
+            catTotals[record.category, default: 0.0] += amt
+            var fyEntry = fyMap[record.financialYear] ?? (0.0, 0.0)
+            if record.isBankingModuleEntry {
+                fyEntry.bank += amt
+            } else {
+                fyEntry.investment += amt
+            }
+            fyMap[record.financialYear] = fyEntry
         }
+        
+        let averageMonthlyLifetime: Double = {
+            guard let earliest = earliestDate else { return 0.0 }
+            let months = max(1, (calendar.dateComponents([.month], from: earliest, to: now).month ?? 0) + 1)
+            return lifetimeTotal / Double(months)
+        }()
+        
+        let fyGrowthRatePercent: Double? = previousFYTotal > 0
+            ? ((currentFYTotal - previousFYTotal) / previousFYTotal) * 100.0
+            : nil
+        
+        let categoryBreakdown = ConsolidatedPassiveIncomeCategory.allCases.compactMap { cat -> (category: ConsolidatedPassiveIncomeCategory, total: Double)? in
+            let sum = catTotals[cat] ?? 0.0
+            return sum > 0 ? (cat, sum) : nil
+        }
+        
+        let fyComparisonRows = fyMap.keys.sorted().map { fy in
+            let entry = fyMap[fy] ?? (0.0, 0.0)
+            return (fy, entry.bank, entry.investment, entry.bank + entry.investment)
+        }
+        
+        return AnalyticsSnapshot(
+            thisMonthTotal: thisMonthTotal,
+            thisQuarterTotal: thisQuarterTotal,
+            currentFY: currentFY,
+            currentFYTotal: currentFYTotal,
+            previousFYTotal: previousFYTotal,
+            lifetimeTotal: lifetimeTotal,
+            averageMonthlyLifetime: averageMonthlyLifetime,
+            fyGrowthRatePercent: fyGrowthRatePercent,
+            categoryBreakdown: categoryBreakdown,
+            fyComparisonRows: fyComparisonRows
+        )
     }
     
     var body: some View {
+        let analytics = computeAnalytics()
         VStack(alignment: .leading, spacing: 12) {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -121,7 +149,7 @@ struct ConsolidatedPassiveIncomeSection: View {
                             .foregroundStyle(.primary)
                     }
                     Spacer()
-                    Text("₹\(lifetimeTotal.formattedCompact)")
+                    Text("₹\(analytics.lifetimeTotal.formattedCompact)")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(AppTheme.profit)
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
@@ -136,27 +164,27 @@ struct ConsolidatedPassiveIncomeSection: View {
                 
                 // KPI Metrics Grid
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                    metricTile("This Month", "₹\(thisMonthTotal.formattedCompact)")
-                    metricTile("This Quarter", "₹\(thisQuarterTotal.formattedCompact)")
-                    metricTile(currentFY, "₹\(currentFYTotal.formattedCompact)")
-                    metricTile("Avg Monthly", "₹\(averageMonthlyLifetime.formattedCompact)")
-                    metricTile("Lifetime", "₹\(lifetimeTotal.formattedCompact)")
+                    metricTile("This Month", "₹\(analytics.thisMonthTotal.formattedCompact)")
+                    metricTile("This Quarter", "₹\(analytics.thisQuarterTotal.formattedCompact)")
+                    metricTile(analytics.currentFY, "₹\(analytics.currentFYTotal.formattedCompact)")
+                    metricTile("Avg Monthly", "₹\(analytics.averageMonthlyLifetime.formattedCompact)")
+                    metricTile("Lifetime", "₹\(analytics.lifetimeTotal.formattedCompact)")
                     metricTile(
                         "FY Growth",
-                        fyGrowthRatePercent.map { String(format: "%+.1f%%", $0) } ?? "N/A",
-                        valueColor: (fyGrowthRatePercent ?? 0) >= 0 ? AppTheme.profit : AppTheme.loss
+                        analytics.fyGrowthRatePercent.map { String(format: "%+.1f%%", $0) } ?? "N/A",
+                        valueColor: (analytics.fyGrowthRatePercent ?? 0) >= 0 ? AppTheme.profit : AppTheme.loss
                     )
                 }
                 
                 // 6-Category Consolidated Breakdown
-                if !categoryBreakdown.isEmpty {
+                if !analytics.categoryBreakdown.isEmpty {
                     Divider()
                     Text("Income by Category (Lifetime)")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.secondary)
                     
-                    ForEach(categoryBreakdown, id: \.category.id) { item in
-                        let pct = lifetimeTotal > 0 ? (item.total / lifetimeTotal) * 100.0 : 0.0
+                    ForEach(analytics.categoryBreakdown, id: \.category.id) { item in
+                        let pct = analytics.lifetimeTotal > 0 ? (item.total / analytics.lifetimeTotal) * 100.0 : 0.0
                         HStack {
                             Text(item.category.rawValue)
                                 .font(.caption.weight(.medium))
@@ -173,13 +201,13 @@ struct ConsolidatedPassiveIncomeSection: View {
                 }
                 
                 // Financial-Year Comparison Chart
-                if !fyComparisonRows.isEmpty {
+                if !analytics.fyComparisonRows.isEmpty {
                     Divider()
                     Text("Financial-Year Comparison (Apr–Mar)")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.secondary)
                     
-                    Chart(fyComparisonRows, id: \.fy) { row in
+                    Chart(analytics.fyComparisonRows, id: \.fy) { row in
                         BarMark(
                             x: .value("FY", row.fy),
                             y: .value("Bank Interest", row.bankInterest)
