@@ -121,16 +121,30 @@ final class Category {
         return result
     }
     
+    private static let emptyPassiveTypesSentinel = "__NONE__"
+    
     var passiveTransactionTypes: Set<String> {
         get {
-            if let raw = passiveTransactionTypesRaw, !raw.isEmpty {
-                let array = raw.components(separatedBy: "|||").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
-                return Set(array)
+            guard let raw = passiveTransactionTypesRaw else {
+                return Set(allowedPassiveTransactionTypes().map { $0.id })
             }
-            return Set(allowedPassiveTransactionTypes().map { $0.id })
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == Self.emptyPassiveTypesSentinel {
+                return []
+            }
+            let array = trimmed
+                .components(separatedBy: "|||")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+                .filter { !$0.isEmpty }
+            return Set(array)
         }
         set {
-            passiveTransactionTypesRaw = newValue.joined(separator: "|||")
+            let cleaned = newValue
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+                .filter { !$0.isEmpty }
+            passiveTransactionTypesRaw = cleaned.isEmpty
+                ? Self.emptyPassiveTypesSentinel
+                : cleaned.sorted().joined(separator: "|||")
         }
     }
     
@@ -142,7 +156,10 @@ final class Category {
             return false
         }
         let activeTypes = passiveTransactionTypes
+        if activeTypes.isEmpty { return false }
         if activeTypes.contains(clean) { return true }
+        let knownIds = Set(allowedPassiveTransactionTypes().map { $0.id })
+        if knownIds.contains(clean) { return false }
         return activeTypes.contains(where: { clean.contains($0) })
     }
     

@@ -209,6 +209,7 @@ enum BankingPortfolioIntegration {
         var records: [ConsolidatedIncomeRecord] = []
         
         for entry in bankEntries {
+            guard PassiveIncomePreferences.isBankIncomeEntryAllowed(entry) else { continue }
             let cat: ConsolidatedPassiveIncomeCategory = entry.incomeType.categoryBucket == "FD Interest"
                 ? .fdInterest
                 : .bankSavingsInterest
@@ -248,6 +249,7 @@ enum BankingPortfolioIntegration {
                     raw.contains("ROYALTY") || tx.type == .dividend
             }()
             guard isPassive else { continue }
+            guard PassiveIncomePreferences.isTransactionTypeAllowed(tx) else { continue }
             
             let rate: Double = {
                 guard let cat = tx.asset?.category else { return 1.0 }

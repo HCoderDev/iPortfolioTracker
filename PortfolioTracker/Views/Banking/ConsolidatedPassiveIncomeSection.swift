@@ -15,9 +15,18 @@ struct ConsolidatedPassiveIncomeSection: View {
     let currencies: [Currency]
     
     @State private var isExpanded = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeDividends) private var includeDividends = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeInterest) private var includeInterest = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeEpfIncome) private var includeEpfIncome = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBenefitsAndOther) private var includeBenefitsAndOther = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBankSavingsInterest) private var includeBankSavingsInterest = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBankPeriodicFdInterest) private var includeBankPeriodicFdInterest = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBankMaturityFdInterest) private var includeBankMaturityFdInterest = true
     
     private var records: [ConsolidatedIncomeRecord] {
-        BankingPortfolioIntegration.consolidatedIncomeRecords(
+        _ = (includeDividends, includeInterest, includeEpfIncome, includeBenefitsAndOther,
+             includeBankSavingsInterest, includeBankPeriodicFdInterest, includeBankMaturityFdInterest)
+        return BankingPortfolioIntegration.consolidatedIncomeRecords(
             bankEntries: bankEntries,
             assetTransactions: assetTransactions,
             currencies: currencies

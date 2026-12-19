@@ -42,6 +42,36 @@ struct PassiveIncomeView: View {
     @State private var showLogIncomeSheet: Bool = false
     @State private var showCategoryRulesSheet: Bool = false
     
+    // Persisted Global & Banking Passive Income Type Filters
+    @AppStorage(PassiveIncomePreferences.Keys.includeDividends) private var includeDividends: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeInterest) private var includeInterest: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeEpfIncome) private var includeEpfIncome: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBenefitsAndOther) private var includeBenefitsAndOther: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBankSavingsInterest) private var includeBankSavingsInterest: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBankPeriodicFdInterest) private var includeBankPeriodicFdInterest: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBankMaturityFdInterest) private var includeBankMaturityFdInterest: Bool = true
+    
+    private var ignoredRuleLabels: [String] {
+        var items: [String] = []
+        if !includeDividends { items.append("Dividends") }
+        if !includeInterest { items.append("Interest") }
+        if !includeEpfIncome { items.append("EPF Payouts") }
+        if !includeBenefitsAndOther { items.append("Coupons & Benefits") }
+        if !includeBankSavingsInterest { items.append("Bank Savings Int.") }
+        if !includeBankPeriodicFdInterest { items.append("Periodic FD Int.") }
+        if !includeBankMaturityFdInterest { items.append("Maturity FD Int.") }
+        for cat in categories where !cat.isBankCategory || !cat.assets.isEmpty {
+            let allowed = cat.allowedPassiveTransactionTypes()
+            let active = cat.passiveTransactionTypes
+            if active.isEmpty {
+                items.append(cat.name)
+            } else if active.count < allowed.count {
+                items.append("\(cat.name) (Partial)")
+            }
+        }
+        return items
+    }
+    
     // Currency exchange rate converter helper
     private func transactionRate(for tx: AssetTransaction) -> Double {
         guard displayInINR else { return 1.0 }
@@ -61,6 +91,9 @@ struct PassiveIncomeView: View {
         }
         if tx.asset?.holdingType.isNonUnitized == true && tx.config.closesAsset {
             // Principal maturity payouts are non-income capital returns
+            return false
+        }
+        guard PassiveIncomePreferences.isTransactionTypeAllowed(tx) else {
             return false
         }
         guard let category = tx.asset?.category else {
@@ -197,7 +230,8 @@ struct PassiveIncomeView: View {
     
     // Filtered base transactions
     private var baseIncomeTransactions: [AssetTransaction] {
-        transactions.filter { tx in
+        _ = (includeDividends, includeInterest, includeEpfIncome, includeBenefitsAndOther)
+        return transactions.filter { tx in
             guard isPassiveIncome(tx) else { return false }
             if selectedIncomeFilter != .all {
                 let group = incomeCategoryGroup(for: tx)
@@ -218,8 +252,10 @@ struct PassiveIncomeView: View {
     }
     
     private var baseBankIncomeEntries: [PassiveIncomeEntry] {
+        _ = (includeBankSavingsInterest, includeBankPeriodicFdInterest, includeBankMaturityFdInterest)
         guard selectedIncomeFilter == .all || selectedIncomeFilter == .interest else { return [] }
         return bankIncomeEntries.filter { entry in
+            guard PassiveIncomePreferences.isBankIncomeEntryAllowed(entry) else { return false }
             if !searchText.isEmpty {
                 let q = searchText.lowercased()
                 let matchBank = entry.bankName.lowercased().contains(q)
@@ -556,14 +592,18 @@ struct PassiveIncomeView: View {
                         Button {
                             showCategoryRulesSheet = true
                         } label: {
-                            Label("Income Rules", systemImage: "slider.horizontal.3")
-                                .font(.system(size: 12, weight: .bold))
-                                .lineLimit(1)
-                                .foregroundStyle(AppTheme.accent)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
-                                .background(AppTheme.accent.opacity(0.12))
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            let ignoredCount = ignoredRuleLabels.count
+                            HStack(spacing: 6) {
+                                Image(systemName: "slider.horizontal.3")
+                                Text(ignoredCount > 0 ? "Income Rules (\(ignoredCount) Ignored)" : "Income Rules")
+                            }
+                            .font(.system(size: 12, weight: .bold))
+                            .lineLimit(1)
+                            .foregroundStyle(ignoredCount > 0 ? AppTheme.warning : AppTheme.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background((ignoredCount > 0 ? AppTheme.warning : AppTheme.accent).opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
                         .buttonStyle(.plain)
                         
@@ -705,6 +745,32 @@ struct PassiveIncomeView: View {
                     .padding(.vertical, 6)
                     .background(Color(.tertiarySystemGroupedBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
+                    
+                    let ignoredItems = ignoredRuleLabels
+                    if !ignoredItems.isEmpty {
+                        Button {
+                            showCategoryRulesSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.warning)
+                                Text("Ignoring: \(ignoredItems.joined(separator: ", "))")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text("Edit")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.warning.opacity(0.1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .modifier(AppTheme.cardStyle())
                 .padding(.horizontal, 20)
@@ -1687,77 +1753,115 @@ struct LogIncomeFormSheet: View {
 // MARK: - Category Passive Income Rules Sheet
 struct CategoryPassiveIncomeRulesSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
     @Query(sort: \Category.name) private var categories: [Category]
     
-    @State private var selectedCategory: Category?
+    @AppStorage(PassiveIncomePreferences.Keys.includeDividends) private var includeDividends: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeInterest) private var includeInterest: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeEpfIncome) private var includeEpfIncome: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBenefitsAndOther) private var includeBenefitsAndOther: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBankSavingsInterest) private var includeBankSavingsInterest: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBankPeriodicFdInterest) private var includeBankPeriodicFdInterest: Bool = true
+    @AppStorage(PassiveIncomePreferences.Keys.includeBankMaturityFdInterest) private var includeBankMaturityFdInterest: Bool = true
     
-    private func categoryTransactionTypes(for category: Category) -> [(id: String, name: String, icon: String)] {
-        var baseList = [
-            ("DIVIDEND", "Cash Dividends", "banknote.fill"),
-            ("INTEREST", "Interest Credited / Reinvested", "percent"),
-            ("INTEREST_PAYOUT", "Interest Payout (to Bank)", "arrow.down.right.circle.fill"),
-            ("SURVIVAL_BENEFIT", "Survival / Money-Back Benefit", "giftcard.fill"),
-            ("BONUS", "Accrued Reversionary Bonus", "star.fill"),
-            ("COUPON", "Bond Coupon Payout", "doc.text.fill"),
-            ("RENT", "Rental Income", "house.fill"),
-            ("ROYALTY", "Royalty Income", "crown.fill")
-        ]
-        
-        let catAssets = category.assets
-        let catTx = catAssets.flatMap { $0.transactions }
-        let existingRaws = Set(catTx.map { $0.rawType.uppercased() })
-        
-        for raw in existingRaws {
-            if !baseList.contains(where: { $0.0 == raw }) && !raw.isEmpty {
-                baseList.append((raw, raw.capitalized, "tag.fill"))
-            }
-        }
-        
-        return baseList
+    private var configurableCategories: [Category] {
+        categories.filter { !$0.isBankCategory || !$0.assets.isEmpty }
     }
     
     var body: some View {
         NavigationStack {
             Form {
-                Section("Select Category") {
-                    Picker("Asset Category", selection: $selectedCategory) {
-                        Text("Select a category...").tag(nil as Category?)
-                        ForEach(categories) { cat in
-                            Text("\(cat.name) (\(cat.currencyCode))").tag(cat as Category?)
-                        }
+                Section {
+                    Toggle(isOn: $includeDividends) {
+                        Label("Dividends (Stocks & Mutual Funds)", systemImage: "banknote.fill")
+                            .font(.system(size: 14, weight: .medium))
                     }
-                    .pickerStyle(.menu)
+                    .tint(AppTheme.accent)
+                    
+                    Toggle(isOn: $includeInterest) {
+                        Label("Investment Interest (Bonds, FDs, Post Office)", systemImage: "percent")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .tint(AppTheme.accent)
+                    
+                    Toggle(isOn: $includeEpfIncome) {
+                        Label("EPF Interest & Payouts", systemImage: "building.columns.fill")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .tint(AppTheme.accent)
+                    
+                    Toggle(isOn: $includeBenefitsAndOther) {
+                        Label("Coupons, Policy Bonuses & Benefits", systemImage: "giftcard.fill")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .tint(AppTheme.accent)
+                } header: {
+                    Text("Income Types (All Periods)")
+                } footer: {
+                    Text("Unselect any income type to exclude it from Monthly, Yearly, Lifetime, and Consolidated Passive Income views.")
                 }
                 
-                if let cat = selectedCategory {
-                    let availableTypes = cat.allowedPassiveTransactionTypes()
+                Section {
+                    Toggle(isOn: $includeBankSavingsInterest) {
+                        Label("Bank Savings Interest", systemImage: "indianrupeesign.circle.fill")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .tint(AppTheme.accent)
                     
-                    Section("Configure Passive Income Rules for '\(cat.name)'") {
-                        Text("Check the transaction types below that should be tracked as Passive Income for assets in '\(cat.name)':")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        
-                        HStack {
-                            Button("Select All") {
-                                cat.passiveTransactionTypes = Set(availableTypes.map { $0.id })
-                            }
-                            .font(.caption.weight(.bold))
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(AppTheme.accent)
-                            
-                            Spacer()
-                            
-                            Button("Deselect All") {
-                                cat.passiveTransactionTypes = []
-                            }
-                            .font(.caption.weight(.bold))
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(Color.red)
+                    Toggle(isOn: $includeBankPeriodicFdInterest) {
+                        Label("Periodic FD Interest (Monthly / Quarterly)", systemImage: "calendar.badge.clock")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .tint(AppTheme.accent)
+                    
+                    Toggle(isOn: $includeBankMaturityFdInterest) {
+                        Label("Maturity / Cumulative FD Interest", systemImage: "flag.checkered.circle.fill")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .tint(AppTheme.accent)
+                } header: {
+                    Text("Banking Module Interest")
+                } footer: {
+                    Text("Turn off Maturity / Cumulative FD Interest if you only want recurring passive payouts counted.")
+                }
+                
+                Section {
+                    Button {
+                        includeDividends = true
+                        includeInterest = true
+                        includeEpfIncome = true
+                        includeBenefitsAndOther = true
+                        includeBankSavingsInterest = true
+                        includeBankPeriodicFdInterest = true
+                        includeBankMaturityFdInterest = true
+                        for cat in configurableCategories {
+                            let allIds = Set(cat.allowedPassiveTransactionTypes().map { $0.id })
+                            cat.passiveTransactionTypes = allIds
                         }
-                        .padding(.vertical, 2)
-                        
+                        try? modelContext.save()
+                    } label: {
+                        HStack {
+                            Image(systemName: "arrow.counterclockwise.circle.fill")
+                            Text("Include All Types & Categories")
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                    }
+                } header: {
+                    Text("Category-Wise Rules")
+                } footer: {
+                    Text("Select or ignore specific transaction types per Asset Category (for example, ignore Post Office or EPF interest when it is not paid out monthly). All changes are saved automatically.")
+                }
+                
+                ForEach(configurableCategories) { cat in
+                    let availableTypes = cat.allowedPassiveTransactionTypes()
+                    let activeTypes = cat.passiveTransactionTypes
+                    let allSelected = activeTypes.count >= availableTypes.count && !availableTypes.isEmpty
+                    let noneSelected = activeTypes.isEmpty
+                    
+                    Section {
                         ForEach(availableTypes, id: \.id) { item in
-                            let isChecked = cat.passiveTransactionTypes.contains(item.id)
+                            let isChecked = activeTypes.contains(item.id)
                             Toggle(isOn: Binding(
                                 get: { isChecked },
                                 set: { newValue in
@@ -1768,32 +1872,59 @@ struct CategoryPassiveIncomeRulesSheet: View {
                                         current.remove(item.id)
                                     }
                                     cat.passiveTransactionTypes = current
+                                    try? modelContext.save()
                                 }
                             )) {
                                 HStack(spacing: 8) {
                                     Image(systemName: item.icon)
                                         .font(.caption)
-                                        .foregroundStyle(AppTheme.accent)
+                                        .foregroundStyle(isChecked ? AppTheme.accent : .secondary)
                                     Text(item.name)
                                         .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(isChecked ? .primary : .secondary)
                                 }
                             }
                             .tint(AppTheme.accent)
                         }
+                    } header: {
+                        HStack(spacing: 8) {
+                            Text("\(cat.name) (\(cat.currencyCode))")
+                                .font(.caption.weight(.bold))
+                            
+                            Text(noneSelected ? "IGNORED" : (allSelected ? "INCLUDED" : "PARTIAL"))
+                                .font(.system(size: 9, weight: .bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background((noneSelected ? AppTheme.loss : (allSelected ? AppTheme.profit : AppTheme.warning)).opacity(0.14))
+                                .foregroundStyle(noneSelected ? AppTheme.loss : (allSelected ? AppTheme.profit : AppTheme.warning))
+                                .clipShape(Capsule())
+                            
+                            Spacer()
+                            
+                            Button(noneSelected ? "Include" : "Ignore") {
+                                if noneSelected {
+                                    cat.passiveTransactionTypes = Set(availableTypes.map { $0.id })
+                                } else {
+                                    cat.passiveTransactionTypes = []
+                                }
+                                try? modelContext.save()
+                            }
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(noneSelected ? AppTheme.accent : AppTheme.loss)
+                            .textCase(nil)
+                        }
                     }
                 }
             }
-            .navigationTitle("Configure Category Passive Rules")
+            .navigationTitle("Passive Income Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .bold()
-                }
-            }
-            .onAppear {
-                if selectedCategory == nil {
-                    selectedCategory = categories.first
+                    Button("Done") {
+                        try? modelContext.save()
+                        dismiss()
+                    }
+                    .bold()
                 }
             }
         }
