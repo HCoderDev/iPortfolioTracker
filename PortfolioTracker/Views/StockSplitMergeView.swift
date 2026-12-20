@@ -67,13 +67,13 @@ struct StockSplitMergeView: View {
                     if selectedTab == 0 {
                         stockSplitFormCard
                         stockSplitPreviewCard
+                        actionButton
+                            .padding(.top, 10)
                     } else {
-                        assetMergerFormCard
-                        assetMergerPreviewCard
+                        CompanyMergerContentView(onComplete: {
+                            dismiss()
+                        })
                     }
-                    
-                    actionButton
-                        .padding(.top, 10)
                     
                     Spacer(minLength: 40)
                 }

@@ -148,7 +148,7 @@ struct ImportEngine {
                 return "MATURITY"
             }
             
-        case .bankBalance:
+        case .bankBalance, .brokerCash:
             if cleaned.contains("deposit") || cleaned.contains("add") || cleaned.contains("credit") || cleaned.contains("cr") || cleaned.contains("savings") {
                 return "DEPOSIT"
             } else if cleaned.contains("interest") || cleaned.contains("int") {

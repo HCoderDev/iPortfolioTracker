@@ -102,6 +102,9 @@ enum PortfolioMetrics {
             }) {
                 return true
             }
+            if asset.holdingType.isCashPosition {
+                return false
+            }
             let hasOutflow = txs.contains { $0.config.cashDirection == .outflow || $0.type == .buy }
             let hasInflow = txs.contains { $0.config.cashDirection == .inflow || $0.type == .sell }
             if hasOutflow && hasInflow {
@@ -203,7 +206,7 @@ enum PortfolioMetrics {
                     return sum
                 }
                 if txBalance > 0 {
-                    return max(txBalance, asset.currentPrice)
+                    return asset.holdingType.isCashPosition ? txBalance : max(txBalance, asset.currentPrice)
                 } else {
                     return 0.0
                 }
@@ -868,5 +871,111 @@ enum PortfolioMetrics {
             daysHeld: days,
             isRealizedAtSale: false
         )
+    }
+    
+    // MARK: - Broker Allocation Breakdown
+    
+    struct BrokerAllocationAssetItem: Identifiable {
+        var id: PersistentIdentifier { asset.persistentModelID }
+        let asset: Asset
+        let value: Double
+    }
+    
+    struct BrokerAllocationItem: Identifiable {
+        var id: String { brokerName }
+        let brokerName: String
+        let totalValue: Double
+        let assets: [BrokerAllocationAssetItem]
+    }
+    
+    /// Computes FIFO-accurate broker-level value allocation across active assets in a category.
+    static func brokerAllocation(
+        for assets: [Asset],
+        isConversionActive: Bool,
+        rate: Double
+    ) -> [BrokerAllocationItem] {
+        let factor = isConversionActive ? rate : 1.0
+        var brokerTotals: [String: Double] = [:]
+        var brokerAssetsMap: [String: [PersistentIdentifier: (asset: Asset, value: Double)]] = [:]
+        
+        for asset in assets where !isSoldOff(asset) {
+            if asset.holdingType.isNonUnitized {
+                let val = currentValue(for: asset) * factor
+                guard val > 0 else { continue }
+                let resolvedBroker: String = {
+                    if let name = asset.broker?.name, !name.isEmpty { return name }
+                    if let txBroker = orderedTransactions(asset.transactions).last(where: { $0.broker != nil })?.broker?.name,
+                       !txBroker.isEmpty {
+                        return txBroker
+                    }
+                    if !asset.institutionName.isEmpty { return asset.institutionName }
+                    return "Unassigned"
+                }()
+                brokerTotals[resolvedBroker, default: 0.0] += val
+                var assetEntry = brokerAssetsMap[resolvedBroker, default: [:]][asset.persistentModelID] ?? (asset, 0.0)
+                assetEntry.value += val
+                brokerAssetsMap[resolvedBroker, default: [:]][asset.persistentModelID] = assetEntry
+                continue
+            }
+            
+            guard asset.currentPrice > 0 else { continue }
+            let sortedTx = orderedTransactions(asset.transactions)
+            var lots: [(remainingUnits: Double, brokerId: PersistentIdentifier?, brokerName: String?)] = []
+            
+            for tx in sortedTx {
+                switch tx.type {
+                case .buy:
+                    guard tx.units > 0 else { continue }
+                    lots.append((tx.units, tx.broker?.persistentModelID, tx.broker?.name))
+                case .sell:
+                    var unitsToSell = tx.units
+                    guard unitsToSell > 0 else { continue }
+                    if let sellBrokerId = tx.broker?.persistentModelID {
+                        for i in lots.indices where lots[i].remainingUnits > 0 && lots[i].brokerId == sellBrokerId {
+                            if unitsToSell <= 0 { break }
+                            let taken = min(unitsToSell, lots[i].remainingUnits)
+                            lots[i].remainingUnits -= taken
+                            unitsToSell -= taken
+                        }
+                    }
+                    for i in lots.indices where lots[i].remainingUnits > 0 {
+                        if unitsToSell <= 0 { break }
+                        let taken = min(unitsToSell, lots[i].remainingUnits)
+                        lots[i].remainingUnits -= taken
+                        unitsToSell -= taken
+                    }
+                case .dividend:
+                    break
+                }
+            }
+            
+            var perAssetBrokerVal: [String: Double] = [:]
+            for lot in lots where lot.remainingUnits > 0.000001 {
+                let val = lot.remainingUnits * asset.currentPrice * factor
+                guard val > 0 else { continue }
+                let bName = (lot.brokerName?.isEmpty == false ? lot.brokerName! : nil)
+                    ?? (asset.broker?.name.isEmpty == false ? asset.broker?.name : nil)
+                    ?? "Unassigned"
+                perAssetBrokerVal[bName, default: 0.0] += val
+            }
+            
+            for (bName, val) in perAssetBrokerVal {
+                brokerTotals[bName, default: 0.0] += val
+                var assetEntry = brokerAssetsMap[bName, default: [:]][asset.persistentModelID] ?? (asset, 0.0)
+                assetEntry.value += val
+                brokerAssetsMap[bName, default: [:]][asset.persistentModelID] = assetEntry
+            }
+        }
+        
+        return brokerTotals
+            .filter { $0.value > 0 }
+            .map { bName, total in
+                let rawValues = brokerAssetsMap[bName].map { Array($0.values) } ?? []
+                let items = rawValues
+                    .map { BrokerAllocationAssetItem(asset: $0.asset, value: $0.value) }
+                    .sorted { $0.value > $1.value }
+                return BrokerAllocationItem(brokerName: bName, totalValue: total, assets: items)
+            }
+            .sorted { $0.totalValue > $1.totalValue }
     }
 }

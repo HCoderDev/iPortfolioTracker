@@ -66,6 +66,9 @@ struct CategoryDetailView: View {
     @State private var showAddAssetSheet = false
     @State private var showAddBankSheet = false
     @State private var assetToEdit: Asset?
+    @State private var assetToDelete: Asset?
+    @State private var selectedSubCategoryDrilldown: SubCategoryDrillDownSelection?
+    @State private var selectedBrokerDrilldown: PortfolioMetrics.BrokerAllocationItem?
     @State private var showImportSheet = false
     @State private var importMode: ImportMode = .transactions
     @State private var selectedXirrMode: XirrMode = .lifetime
@@ -207,31 +210,33 @@ struct CategoryDetailView: View {
             if isConversionActive {
                 let currentValue = PortfolioMetrics.currentValueInINR(for: asset, rate: rate)
                 let invested = PortfolioMetrics.investedValueInINR(for: asset, rate: rate)
-                let fifoResult = FifoCalculator.calculateInINR(transactions: asset.transactions, categoryExchangeRate: rate)
-                let div = PortfolioMetrics.lifetimeDividendInINR(for: asset, rate: rate)
-                
                 totalInvested += invested
                 totalCurrentValue += currentValue
-                totalRealizedPL += fifoResult.realizedProfitLoss
-                totalLifetimeInvested += fifoResult.lifetimeInvested
-                totalLifetimeRetrieved += fifoResult.lifetimeRetrieved
-                totalLifetimeDividend += div
                 
-                allCashFlows.append(contentsOf: PortfolioMetrics.cashFlowsInINR(for: asset, rate: rate, mode: selectedXirrMode))
+                if !asset.holdingType.isCashPosition {
+                    let fifoResult = FifoCalculator.calculateInINR(transactions: asset.transactions, categoryExchangeRate: rate)
+                    let div = PortfolioMetrics.lifetimeDividendInINR(for: asset, rate: rate)
+                    totalRealizedPL += fifoResult.realizedProfitLoss
+                    totalLifetimeInvested += fifoResult.lifetimeInvested
+                    totalLifetimeRetrieved += fifoResult.lifetimeRetrieved
+                    totalLifetimeDividend += div
+                    allCashFlows.append(contentsOf: PortfolioMetrics.cashFlowsInINR(for: asset, rate: rate, mode: selectedXirrMode))
+                }
             } else {
                 let currentValue = PortfolioMetrics.currentValue(for: asset)
                 let invested = PortfolioMetrics.investedValue(for: asset)
-                let fifoResult = FifoCalculator.calculate(transactions: asset.transactions)
-                let div = PortfolioMetrics.lifetimeDividend(for: asset)
-                
                 totalInvested += invested
                 totalCurrentValue += currentValue
-                totalRealizedPL += fifoResult.realizedProfitLoss
-                totalLifetimeInvested += fifoResult.lifetimeInvested
-                totalLifetimeRetrieved += fifoResult.lifetimeRetrieved
-                totalLifetimeDividend += div
                 
-                allCashFlows.append(contentsOf: PortfolioMetrics.cashFlows(for: asset, mode: selectedXirrMode))
+                if !asset.holdingType.isCashPosition {
+                    let fifoResult = FifoCalculator.calculate(transactions: asset.transactions)
+                    let div = PortfolioMetrics.lifetimeDividend(for: asset)
+                    totalRealizedPL += fifoResult.realizedProfitLoss
+                    totalLifetimeInvested += fifoResult.lifetimeInvested
+                    totalLifetimeRetrieved += fifoResult.lifetimeRetrieved
+                    totalLifetimeDividend += div
+                    allCashFlows.append(contentsOf: PortfolioMetrics.cashFlows(for: asset, mode: selectedXirrMode))
+                }
             }
         }
         
@@ -289,6 +294,16 @@ struct CategoryDetailView: View {
         
         return subCatValues.map { PieSlice(label: $0.key, value: $0.value) }
             .sorted(by: { $0.value > $1.value })
+    }
+    
+    private var brokerAllocationItems: [PortfolioMetrics.BrokerAllocationItem] {
+        let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
+        let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
+        return PortfolioMetrics.brokerAllocation(for: activeAssets, isConversionActive: isConversionActive, rate: rate)
+    }
+    
+    private var brokerAllocationSlices: [PieSlice] {
+        brokerAllocationItems.map { PieSlice(label: $0.brokerName, value: $0.totalValue) }
     }
     
     var body: some View {
@@ -488,37 +503,49 @@ struct CategoryDetailView: View {
                     .padding(.horizontal)
                 }
                 
-                // Pie Chart
+                let activeDisplayCurrency = isConversionActive ? "INR" : category.currencyCode
+                
+                // Asset Allocation Pie Chart / Table
                 if !assetAllocation.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Asset Allocation")
-                            .font(.headline)
-                            .padding(.horizontal)
-                        
-                        PieChartView(slices: assetAllocation)
-                            .padding(.horizontal)
-                    }
-                    .padding(.vertical, 16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.systemGray6))
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    AllocationChartOrTableCard(
+                        title: "Asset Allocation",
+                        subtitle: "Individual asset distribution in \(category.name)",
+                        slices: assetAllocation,
+                        currencyCode: activeDisplayCurrency
+                    )
                     .padding(.horizontal)
                 }
                 
-                // Subcategory Pie Chart
+                // Subcategory Pie Chart / Table (with Drilldown)
                 if !category.subCategories.isEmpty && !subCategoryAllocation.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Subcategory Allocation")
-                            .font(.headline)
-                            .padding(.horizontal)
-                        
-                        PieChartView(slices: subCategoryAllocation)
-                            .padding(.horizontal)
-                    }
-                    .padding(.vertical, 16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.systemGray6))
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    AllocationChartOrTableCard(
+                        title: "Subcategory Allocation",
+                        subtitle: "Distribution across subcategories",
+                        slices: subCategoryAllocation,
+                        currencyCode: activeDisplayCurrency,
+                        hintText: "Tap a slice or row to view individual item contribution %",
+                        onSelectSlice: { slice in
+                            selectedSubCategoryDrilldown = SubCategoryDrillDownSelection(id: slice.label)
+                        }
+                    )
+                    .padding(.horizontal)
+                }
+                
+                // Broker Allocation Pie Chart / Table (with Drilldown)
+                let brokerItems = brokerAllocationItems
+                if !brokerItems.isEmpty && !category.isBankCategory {
+                    AllocationChartOrTableCard(
+                        title: "Broker Allocation",
+                        subtitle: "Holdings & broker cash grouped by broker",
+                        slices: brokerItems.map { PieSlice(label: $0.brokerName, value: $0.totalValue) },
+                        currencyCode: activeDisplayCurrency,
+                        hintText: "Tap a slice or row to view holdings with that broker",
+                        onSelectSlice: { slice in
+                            if let match = brokerItems.first(where: { $0.brokerName == slice.label }) {
+                                selectedBrokerDrilldown = match
+                            }
+                        }
+                    )
                     .padding(.horizontal)
                 }
                 
@@ -617,9 +644,14 @@ struct CategoryDetailView: View {
                     if category.subCategories.isEmpty || groupingMode == .allAssets {
                         ForEach(sortedFilteredActiveAssets) { asset in
                             NavigationLink(value: asset) {
-                                CategoryAssetCardView(asset: asset, isConversionActive: isConversionActive, rate: rate, isIndividualEquity: category.isIndividualEquity ?? false, onEdit: {
-                                    assetToEdit = asset
-                                })
+                                CategoryAssetCardView(
+                                    asset: asset,
+                                    isConversionActive: isConversionActive,
+                                    rate: rate,
+                                    isIndividualEquity: category.isIndividualEquity ?? false,
+                                    onEdit: { assetToEdit = asset },
+                                    onDelete: { assetToDelete = asset }
+                                )
                             }
                             .buttonStyle(.plain)
                             .padding(.horizontal)
@@ -630,7 +662,7 @@ struct CategoryDetailView: View {
                                     Label("Edit Asset", systemImage: "pencil")
                                 }
                                 Button(role: .destructive) {
-                                    modelContext.delete(asset)
+                                    assetToDelete = asset
                                 } label: {
                                     Label("Delete Asset", systemImage: "trash")
                                 }
@@ -662,9 +694,14 @@ struct CategoryDetailView: View {
                                 
                                 ForEach(group.assets) { asset in
                                     NavigationLink(value: asset) {
-                                        CategoryAssetCardView(asset: asset, isConversionActive: isConversionActive, rate: rate, isIndividualEquity: category.isIndividualEquity ?? false, onEdit: {
-                                            assetToEdit = asset
-                                        })
+                                        CategoryAssetCardView(
+                                            asset: asset,
+                                            isConversionActive: isConversionActive,
+                                            rate: rate,
+                                            isIndividualEquity: category.isIndividualEquity ?? false,
+                                            onEdit: { assetToEdit = asset },
+                                            onDelete: { assetToDelete = asset }
+                                        )
                                     }
                                     .buttonStyle(.plain)
                                     .padding(.horizontal)
@@ -675,7 +712,7 @@ struct CategoryDetailView: View {
                                             Label("Edit Asset", systemImage: "pencil")
                                         }
                                         Button(role: .destructive) {
-                                            modelContext.delete(asset)
+                                            assetToDelete = asset
                                         } label: {
                                             Label("Delete Asset", systemImage: "trash")
                                         }
@@ -699,9 +736,13 @@ struct CategoryDetailView: View {
                         
                         ForEach(sortedFilteredSoldOffAssets) { asset in
                             NavigationLink(value: asset) {
-                                SoldOffAssetCardView(asset: asset, isConversionActive: isConversionActive, rate: rate, onEdit: {
-                                    assetToEdit = asset
-                                })
+                                SoldOffAssetCardView(
+                                    asset: asset,
+                                    isConversionActive: isConversionActive,
+                                    rate: rate,
+                                    onEdit: { assetToEdit = asset },
+                                    onDelete: { assetToDelete = asset }
+                                )
                             }
                             .buttonStyle(.plain)
                             .padding(.horizontal)
@@ -712,7 +753,7 @@ struct CategoryDetailView: View {
                                     Label("Edit Asset", systemImage: "pencil")
                                 }
                                 Button(role: .destructive) {
-                                    modelContext.delete(asset)
+                                    assetToDelete = asset
                                 } label: {
                                     Label("Delete Asset", systemImage: "trash")
                                 }
@@ -841,6 +882,49 @@ struct CategoryDetailView: View {
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("CMP Auto Update is not configured for '\(category.name)'. Please configure an API endpoint first.")
+        }
+        .confirmationDialog(
+            "Delete \(assetToDelete?.name ?? "Asset")?",
+            isPresented: Binding(
+                get: { assetToDelete != nil },
+                set: { if !$0 { assetToDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Asset", role: .destructive) {
+                if let target = assetToDelete {
+                    modelContext.delete(target)
+                    try? modelContext.save()
+                    assetToDelete = nil
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                assetToDelete = nil
+            }
+        } message: {
+            Text("This will permanently remove '\(assetToDelete?.name ?? "this asset")' and all its transactions, notes, and reminders.")
+        }
+        .sheet(item: $selectedSubCategoryDrilldown) { selection in
+            let isConv = category.currencyCode != "INR" && category.isConvertToInr
+            let r = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
+            SubCategoryDrillDownSheet(
+                categoryName: category.name,
+                subCategoryName: selection.name,
+                assets: activeAssets.filter { ($0.subCategory?.name ?? "Unassigned") == selection.name },
+                categoryTotalValue: data.currentValue,
+                currencyCode: isConv ? "INR" : category.currencyCode,
+                isConversionActive: isConv,
+                rate: r
+            )
+        }
+        .sheet(item: $selectedBrokerDrilldown) { item in
+            let isConv = category.currencyCode != "INR" && category.isConvertToInr
+            BrokerDrillDownSheet(
+                categoryName: category.name,
+                brokerItem: item,
+                categoryTotalValue: data.currentValue,
+                currencyCode: isConv ? "INR" : category.currencyCode
+            )
         }
     }
     
@@ -1049,6 +1133,7 @@ struct CategoryAssetCardView: View {
     let rate: Double
     let isIndividualEquity: Bool
     let onEdit: () -> Void
+    let onDelete: () -> Void
     
     private var fifoResult: FifoResult {
         FifoCalculator.calculate(transactions: asset.transactions)
@@ -1119,6 +1204,15 @@ struct CategoryAssetCardView: View {
                         .foregroundStyle(AppTheme.accent)
                 }
                 .buttonStyle(.plain)
+                
+                Button(role: .destructive) {
+                    onDelete()
+                } label: {
+                    Image(systemName: "trash.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(AppTheme.loss)
+                }
+                .buttonStyle(.plain)
             }
             
             // Sub-header: Institution / SubCategory + Recency Status
@@ -1176,6 +1270,33 @@ struct CategoryAssetCardView: View {
             .padding(.vertical, 1)
         
         switch asset.holdingType {
+        case .brokerCash:
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("BROKER CASH BALANCE")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    Text("\(currencySymbol)\(currentValue.formattedCompact(currencyCode: cardCurrencyCode))")
+                        .font(.headline)
+                        .foregroundStyle(AppTheme.accent)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 3) {
+                    if let broker = asset.broker, !broker.name.isEmpty {
+                        Text(broker.name)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(AppTheme.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(AppTheme.accent.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                    Text("Cash (Net Worth Only)")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(AppTheme.profit)
+                }
+            }
+            
         case .bankBalance:
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1533,6 +1654,7 @@ struct SoldOffAssetCardView: View {
     let isConversionActive: Bool
     let rate: Double
     let onEdit: () -> Void
+    let onDelete: () -> Void
     
     private var realizedProfitLoss: Double {
         if isConversionActive {
@@ -1604,6 +1726,15 @@ struct SoldOffAssetCardView: View {
                     Image(systemName: "pencil.circle.fill")
                         .font(.system(size: 18))
                         .foregroundStyle(AppTheme.accent)
+                }
+                .buttonStyle(.plain)
+                
+                Button(role: .destructive) {
+                    onDelete()
+                } label: {
+                    Image(systemName: "trash.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(AppTheme.loss)
                 }
                 .buttonStyle(.plain)
             }
@@ -1682,5 +1813,228 @@ struct SoldOffAssetCardView: View {
             RoundedRectangle(cornerRadius: 16)
                 .strokeBorder(AppTheme.warning.opacity(0.3), lineWidth: 1)
         )
+    }
+}
+
+// MARK: - Subcategory & Broker Drilldown Sheets
+
+private struct SubCategoryDrillDownSelection: Identifiable {
+    let id: String
+    var name: String { id }
+}
+
+private struct SubCategoryDrillDownSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    
+    let categoryName: String
+    let subCategoryName: String
+    let assets: [Asset]
+    let categoryTotalValue: Double
+    let currencyCode: String
+    let isConversionActive: Bool
+    let rate: Double
+    
+    private var items: [(asset: Asset, value: Double)] {
+        assets.compactMap { asset in
+            let val = isConversionActive
+                ? PortfolioMetrics.currentValueInINR(for: asset, rate: rate)
+                : PortfolioMetrics.currentValue(for: asset)
+            return val > 0 ? (asset, val) : nil
+        }.sorted { $0.value > $1.value }
+    }
+    
+    private var subCategoryTotal: Double {
+        items.reduce(0.0) { $0 + $1.value }
+    }
+    
+    private var subCategoryCategoryPct: Double {
+        categoryTotalValue > 0 ? (subCategoryTotal / categoryTotalValue) * 100.0 : 0.0
+    }
+    
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(categoryName.uppercased()) · SUBCATEGORY")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(subCategoryTotal.formattedCurrencyCompact(currencyCode: currencyCode))
+                                .font(.title.bold())
+                                .foregroundStyle(AppTheme.accent)
+                            Spacer()
+                            Text(String(format: "%.1f%% of %@", subCategoryCategoryPct, categoryName))
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(AppTheme.accent.opacity(0.12))
+                                .foregroundStyle(AppTheme.accent)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .padding(16)
+                    .background(Color(.systemGray6))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    
+                    AllocationChartOrTableCard(
+                        title: "\(subCategoryName) Breakdown",
+                        subtitle: "Contribution within \(subCategoryName)",
+                        slices: items.map { PieSlice(label: $0.asset.name, value: $0.value) },
+                        currencyCode: currencyCode
+                    )
+                    
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("INDIVIDUAL ITEMS (\(items.count))")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                        
+                        ForEach(items, id: \.asset.persistentModelID) { entry in
+                            let subPct = subCategoryTotal > 0 ? (entry.value / subCategoryTotal) * 100.0 : 0.0
+                            let catPct = categoryTotalValue > 0 ? (entry.value / categoryTotalValue) * 100.0 : 0.0
+                            
+                            NavigationLink(destination: AssetDetailView(asset: entry.asset)) {
+                                VStack(spacing: 8) {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(entry.asset.name)
+                                                .font(.subheadline.weight(.bold))
+                                                .foregroundStyle(.primary)
+                                            Text(String(format: "%.1f%% of %@", catPct, categoryName))
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        VStack(alignment: .trailing, spacing: 2) {
+                                            Text(entry.value.formattedCurrencyCompact(currencyCode: currencyCode))
+                                                .font(.subheadline.monospacedDigit().weight(.bold))
+                                                .foregroundStyle(.primary)
+                                            Text(String(format: "%.1f%% of %@", subPct, subCategoryName))
+                                                .font(.caption2.weight(.bold))
+                                                .foregroundStyle(AppTheme.accent)
+                                        }
+                                    }
+                                    
+                                    GeometryReader { geo in
+                                        ZStack(alignment: .leading) {
+                                            Capsule().fill(Color.secondary.opacity(0.14))
+                                            Capsule()
+                                                .fill(AppTheme.accent)
+                                                .frame(width: max(4, geo.size.width * CGFloat(min(100, max(0, subPct)) / 100.0)))
+                                        }
+                                    }
+                                    .frame(height: 5)
+                                }
+                                .padding(12)
+                                .background(Color(.systemGray6))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle(subCategoryName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct BrokerDrillDownSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    
+    let categoryName: String
+    let brokerItem: PortfolioMetrics.BrokerAllocationItem
+    let categoryTotalValue: Double
+    let currencyCode: String
+    
+    private var brokerCategoryPct: Double {
+        categoryTotalValue > 0 ? (brokerItem.totalValue / categoryTotalValue) * 100.0 : 0.0
+    }
+    
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(categoryName.uppercased()) · BROKER")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(brokerItem.totalValue.formattedCurrencyCompact(currencyCode: currencyCode))
+                                .font(.title.bold())
+                                .foregroundStyle(AppTheme.accent)
+                            Spacer()
+                            Text(String(format: "%.1f%% of %@", brokerCategoryPct, categoryName))
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(AppTheme.accent.opacity(0.12))
+                                .foregroundStyle(AppTheme.accent)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .padding(16)
+                    .background(Color(.systemGray6))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    
+                    AllocationChartOrTableCard(
+                        title: "\(brokerItem.brokerName) Holdings",
+                        subtitle: "Share within \(brokerItem.brokerName)",
+                        slices: brokerItem.assets.map { PieSlice(label: $0.asset.name, value: $0.value) },
+                        currencyCode: currencyCode
+                    )
+                    
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("HOLDINGS & CASH (\(brokerItem.assets.count))")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                        
+                        ForEach(brokerItem.assets) { item in
+                            let brokerPct = brokerItem.totalValue > 0 ? (item.value / brokerItem.totalValue) * 100.0 : 0.0
+                            NavigationLink(destination: AssetDetailView(asset: item.asset)) {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.asset.name)
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(.primary)
+                                        Text(item.asset.holdingType.displayName)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    VStack(alignment: .trailing, spacing: 2) {
+                                        Text(item.value.formattedCurrencyCompact(currencyCode: currencyCode))
+                                            .font(.subheadline.monospacedDigit().weight(.bold))
+                                            .foregroundStyle(.primary)
+                                        Text(String(format: "%.1f%% of %@", brokerPct, brokerItem.brokerName))
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(AppTheme.accent)
+                                    }
+                                }
+                                .padding(12)
+                                .background(Color(.systemGray6))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle(brokerItem.brokerName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
     }
 }

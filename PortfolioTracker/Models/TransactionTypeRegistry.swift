@@ -440,6 +440,54 @@ final class TransactionTypeRegistry {
                 )
             ]
         )
+        
+        // 7. Broker Cash Balance (held in Indian/US stock broker accounts)
+        configs[.brokerCash] = InvestmentTypeConfig(
+            holdingType: .brokerCash,
+            displayName: "Broker Cash Balance",
+            defaultTransactionType: "DEPOSIT",
+            isUnitized: false,
+            allowedTransactions: [
+                TransactionTypeConfig(
+                    id: "broker_cash_deposit",
+                    rawType: "DEPOSIT",
+                    displayName: "Cash Added / Transfer In",
+                    iconName: "plus.circle.fill",
+                    cashDirection: .outflow,
+                    affectsInvestedAmount: true,
+                    affectsAssetValue: true,
+                    affectsProfit: false,
+                    closesAsset: false,
+                    isUnitBased: false,
+                    notesPrompt: "Broker cash top-up / sale proceeds"
+                ),
+                TransactionTypeConfig(
+                    id: "broker_cash_interest",
+                    rawType: "INTEREST",
+                    displayName: "Cash Interest Credited",
+                    iconName: "percent",
+                    cashDirection: .internalAccrual,
+                    affectsInvestedAmount: false,
+                    affectsAssetValue: true,
+                    affectsProfit: true,
+                    closesAsset: false,
+                    isUnitBased: false
+                ),
+                TransactionTypeConfig(
+                    id: "broker_cash_withdrawal",
+                    rawType: "WITHDRAWAL",
+                    displayName: "Cash Withdrawn / Used",
+                    iconName: "minus.circle.fill",
+                    cashDirection: .inflow,
+                    affectsInvestedAmount: true,
+                    affectsAssetValue: true,
+                    affectsProfit: false,
+                    closesAsset: false,
+                    isUnitBased: false,
+                    notesPrompt: "Withdrawn to bank or deployed"
+                )
+            ]
+        )
     }
     
     private func defaultMarketConfig() -> InvestmentTypeConfig {

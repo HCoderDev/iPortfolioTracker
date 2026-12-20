@@ -375,26 +375,14 @@ struct DashboardView: View {
                     .buttonStyle(.plain)
                 }
                 
-                // Allocation Card (Pie Chart & Category Breakdown)
+                // Allocation Card (Pie Chart & Table Toggle)
                 if !data.categoryAllocations.isEmpty {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Asset Allocation")
-                                    .font(.title3.weight(.bold))
-                                Text("Category-wise distribution of investments")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        
-                        Divider()
-                        
-                        PieChartView(slices: data.categoryAllocations)
-                            .frame(minHeight: 220)
-                    }
-                    .modifier(AppTheme.cardStyle())
+                    AllocationChartOrTableCard(
+                        title: "Asset Allocation",
+                        subtitle: "Category-wise distribution of investments",
+                        slices: data.categoryAllocations,
+                        currencyCode: "INR"
+                    )
                 }
 
                 

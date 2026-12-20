@@ -30,6 +30,7 @@ enum TaxCountry: String, CaseIterable, Identifiable, Codable {
 
 enum HoldingType: String, CaseIterable, Identifiable, Codable {
     case investment = "investment"
+    case brokerCash = "brokerCash"
     case bankBalance = "bankBalance"
     case fixedDeposit = "fixedDeposit"
     case postOffice = "postOffice"
@@ -42,9 +43,14 @@ enum HoldingType: String, CaseIterable, Identifiable, Codable {
         self != .investment
     }
     
+    var isCashPosition: Bool {
+        self == .brokerCash || self == .bankBalance
+    }
+    
     var displayName: String {
         switch self {
         case .investment: return "Stocks / Mutual Funds"
+        case .brokerCash: return "Broker Cash Balance"
         case .bankBalance: return "Bank Balance"
         case .fixedDeposit: return "Fixed Deposit / RD"
         case .postOffice: return "Post Office Scheme (PPF/NSC/MIS)"
@@ -60,6 +66,8 @@ final class Asset {
     var currentPrice: Double
     var category: Category?
     var subCategory: SubCategory?
+    @Relationship(deleteRule: .nullify)
+    var broker: Broker? = nil
     
     @Relationship(deleteRule: .cascade, inverse: \AssetTransaction.asset)
     var transactions: [AssetTransaction] = []

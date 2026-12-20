@@ -71,7 +71,11 @@ struct PortfolioFlowsView: View {
     
     private var unclassifiedSellTransactions: [AssetTransaction] {
         transactions.filter { tx in
-            (tx.type == .sell || tx.isSellOrWithdrawal) && tx.type != .dividend && !tx.rawType.uppercased().contains("DIVIDEND") && tx.isReinvested == nil
+            tx.asset?.holdingType.isNonUnitized == false &&
+            (tx.type == .sell || tx.isSellOrWithdrawal) &&
+            tx.type != .dividend &&
+            !tx.rawType.uppercased().contains("DIVIDEND") &&
+            tx.isReinvested == nil
         }.sorted(by: { $0.date > $1.date })
     }
     

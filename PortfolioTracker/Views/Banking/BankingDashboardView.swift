@@ -526,13 +526,15 @@ struct BankingDashboardView: View {
             
             // 6. Savings Account vs FD Allocation
             if totalBankBalance > 0 || totalFDValue > 0 {
-                chartCard(title: "Savings & Bank Balances vs Fixed Deposits", subtitle: "Liquid cash vs term deposits") {
-                    PieChartView(slices: [
+                AllocationChartOrTableCard(
+                    title: "Savings & Bank Balances vs Fixed Deposits",
+                    subtitle: "Liquid cash vs term deposits",
+                    slices: [
                         PieSlice(label: "Bank Account Balances", value: totalBankBalance.doubleValue),
                         PieSlice(label: "Fixed Deposits", value: totalFDValue.doubleValue)
-                    ].filter { $0.value > 0 })
-                    .frame(minHeight: 200)
-                }
+                    ].filter { $0.value > 0 },
+                    currencyCode: "INR"
+                )
             }
         }
     }

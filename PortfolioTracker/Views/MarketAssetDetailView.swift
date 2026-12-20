@@ -13,6 +13,7 @@ struct MarketAssetDetailView: View {
     let asset: Asset
     
     @Query(sort: \Currency.code) private var currencies: [Currency]
+    @Query(sort: \Category.name) private var categories: [Category]
     @Query private var allAssets: [Asset]
     @Query private var decisionHelpers: [BuyDecisionHelper]
     
@@ -22,6 +23,8 @@ struct MarketAssetDetailView: View {
     @State private var showAddTransaction = false
     @State private var transactionToEdit: AssetTransaction?
     @State private var selectedXirrMode: XirrMode = .lifetime
+    @State private var showEditAssetSheet = false
+    @State private var showDeleteAssetConfirmation = false
     
     // Valuation Sheet Triggers
     @State private var showValueAnalysisForm = false
@@ -280,27 +283,61 @@ struct MarketAssetDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button {
-                        showAddTransaction = true
+                HStack(spacing: 12) {
+                    Menu {
+                        Button {
+                            showAddTransaction = true
+                        } label: {
+                            Label("Add Transaction", systemImage: "plus.circle")
+                        }
+                        Button {
+                            showAddNoteSheet = true
+                        } label: {
+                            Label("Add Note", systemImage: "note.text.badge.plus")
+                        }
+                        Button {
+                            showAddReminderSheet = true
+                        } label: {
+                            Label("Schedule Reminder", systemImage: "bell.badge")
+                        }
                     } label: {
-                        Label("Add Transaction", systemImage: "plus.circle")
+                        Image(systemName: "plus.circle.fill")
+                            .font(.title3)
                     }
-                    Button {
-                        showAddNoteSheet = true
+                    
+                    Menu {
+                        Button {
+                            showEditAssetSheet = true
+                        } label: {
+                            Label("Edit Asset", systemImage: "pencil")
+                        }
+                        
+                        Divider()
+                        
+                        Button(role: .destructive) {
+                            showDeleteAssetConfirmation = true
+                        } label: {
+                            Label("Delete Asset", systemImage: "trash")
+                        }
                     } label: {
-                        Label("Add Note", systemImage: "note.text.badge.plus")
+                        Image(systemName: "ellipsis.circle")
+                            .font(.title3)
                     }
-                    Button {
-                        showAddReminderSheet = true
-                    } label: {
-                        Label("Schedule Reminder", systemImage: "bell.badge")
-                    }
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.title3)
                 }
             }
+        }
+        .sheet(isPresented: $showEditAssetSheet) {
+            AssetFormSheet(asset: asset, categories: categories)
+        }
+        .confirmationDialog("Delete \(asset.name)?", isPresented: $showDeleteAssetConfirmation, titleVisibility: .visible) {
+            Button("Delete Asset", role: .destructive) {
+                modelContext.delete(asset)
+                try? modelContext.save()
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This will permanently remove '\(asset.name)' and its transactions, notes, and reminders.")
         }
         .sheet(isPresented: $showAddTransaction) {
             NavigationStack {

@@ -172,6 +172,38 @@ struct AssetMoreToolsView: View {
                 }
                 .buttonStyle(.plain)
                 
+                // Card 3.5: Company Merger (e.g. REC -> PFC)
+                NavigationLink(destination: CompanyMergerView()) {
+                    HStack(spacing: 16) {
+                        Image(systemName: "building.2.crop.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(AppTheme.accentSecondary)
+                            .clipShape(Circle())
+                        
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Company Merger")
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Text("Merge one company into another (e.g. REC → PFC) with swap ratio, notes, & cash-in-lieu")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.leading)
+                        }
+                        
+                        Spacer()
+                        
+                        Image(systemName: "chevron.right")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(16)
+                    .background(Color(.systemGray6))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+                
                 // Card 4: Portfolio Rebalancer
                 NavigationLink(destination: PortfolioRebalancerView()) {
                     HStack(spacing: 16) {

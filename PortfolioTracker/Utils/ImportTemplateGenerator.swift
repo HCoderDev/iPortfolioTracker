@@ -78,7 +78,7 @@ struct ImportTemplateGenerator {
             2025-03-31,"Public Provident Fund (PPF)",INTEREST,10650.00,"FY24-25 Interest Credited @ 7.1%"
             """
             
-        case .bankBalance:
+        case .bankBalance, .brokerCash:
             return """
             Transaction Date,Bank Account Name,Transaction Type,Amount,Notes
             2024-01-01,"ICICI Savings Account",DEPOSIT,25000.00,"Opening Balance / Deposit"

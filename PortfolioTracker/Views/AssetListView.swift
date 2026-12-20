@@ -193,6 +193,9 @@ struct AssetRowContent: View {
         case .investment:
             let units = PortfolioMetrics.totalUnits(for: asset)
             return "Units: \(units.formatted2) · Value: \(currentValue.formattedComma)"
+        case .brokerCash:
+            let brokerPrefix = asset.broker.map { "\($0.name) · " } ?? ""
+            return "\(brokerPrefix)Cash Balance: \(currentValue.formattedComma)"
         case .bankBalance:
             return "Current Balance: \(currentValue.formattedComma)"
         case .fixedDeposit:
@@ -293,11 +296,14 @@ struct AssetFormSheet: View {
         self.initialCategory = initialCategory
     }
     
+    @Query(sort: \Broker.name) private var brokers: [Broker]
+    
     @State private var name: String = ""
     @State private var ticker: String = ""
     @State private var externalCmpSymbol: String = ""
     @State private var selectedCategory: Category?
     @State private var selectedSubCategory: SubCategory?
+    @State private var selectedBroker: Broker?
     @State private var selectedHoldingType: HoldingType = .investment
     
     // Dynamic fields per holding type
@@ -365,6 +371,13 @@ struct AssetFormSheet: View {
                                 }
                             }
                         }
+                    } else if selectedHoldingType == .brokerCash {
+                        Picker("Broker Account", selection: $selectedBroker) {
+                            Text("Unassigned").tag(nil as Broker?)
+                            ForEach(brokers) { broker in
+                                Text(broker.name).tag(broker as Broker?)
+                            }
+                        }
                     } else if selectedHoldingType == .bankBalance || selectedHoldingType == .fixedDeposit || selectedHoldingType == .insuranceAnnuity {
                         TextField("Institution / Bank Name (Optional)", text: $institutionName)
                     }
@@ -376,6 +389,15 @@ struct AssetFormSheet: View {
                     Section("Investment Note") {
                         Text("Transactions (Buy/Sell) can be added on the asset details page after saving.")
                             .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    
+                case .brokerCash:
+                    Section("Broker Cash Balance") {
+                        TextField("Current Cash Balance", text: $currentBalanceStr)
+                            .keyboardType(.decimalPad)
+                        Text("Included in Net Worth & Category valuation; excluded from Portfolio Inflow calculations (equivalent to a bank cash account).")
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                     
@@ -513,9 +535,10 @@ struct AssetFormSheet: View {
                     externalCmpSymbol = asset.externalCmpSymbol
                     selectedCategory = asset.category
                     selectedSubCategory = asset.subCategory
+                    selectedBroker = asset.broker
                     selectedHoldingType = asset.holdingType
                     isCompleted = asset.isCompleted
-                    currentBalanceStr = asset.currentPrice > 0 ? "\(asset.currentPrice.formattedPlain)" : ""
+                    currentBalanceStr = asset.currentPrice > 0 ? "\(asset.currentPrice.formattedPlain)" : (asset.holdingType.isCashPosition ? "0" : "")
                     principalAmountStr = asset.principalAmount > 0 ? "\(asset.principalAmount.formattedPlain)" : ""
                     interestRateStr = asset.interestRate > 0 ? "\(asset.interestRate)" : ""
                     if let mDate = asset.maturityDate {
@@ -562,6 +585,7 @@ struct AssetFormSheet: View {
     private var namePlaceholder: String {
         switch selectedHoldingType {
         case .investment: return "Asset Name (e.g. Reliance, Apple Inc)"
+        case .brokerCash: return "Cash Account Name (e.g. Zerodha Cash, IBKR USD Cash)"
         case .bankBalance: return "Account Name (e.g. HDFC Savings, ICICI Salary)"
         case .fixedDeposit: return "FD Name (e.g. SBI 1-Yr FD, HDFC Tax Saver)"
         case .postOffice: return "Scheme Name (e.g. PPF Account, NSC V)"
@@ -582,6 +606,7 @@ struct AssetFormSheet: View {
         targetAsset.holdingType = selectedHoldingType
         targetAsset.isCompleted = isCompleted
         targetAsset.subCategory = selectedHoldingType == .investment ? selectedSubCategory : nil
+        targetAsset.broker = selectedHoldingType == .brokerCash ? selectedBroker : nil
         
         let currentBalance = Double(currentBalanceStr) ?? 0.0
         let principal = Double(principalAmountStr) ?? 0.0
@@ -600,7 +625,10 @@ struct AssetFormSheet: View {
         targetAsset.lastUpdatedDate = hasUpdatedDate ? lastUpdatedDate : nil
         
         if selectedHoldingType.isNonUnitized {
-            if currentBalance > 0 {
+            let trimmedBalance = currentBalanceStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if selectedHoldingType.isCashPosition && !trimmedBalance.isEmpty {
+                targetAsset.currentPrice = max(0, currentBalance)
+            } else if currentBalance > 0 {
                 targetAsset.currentPrice = currentBalance
             } else if principal > 0 {
                 targetAsset.currentPrice = principal

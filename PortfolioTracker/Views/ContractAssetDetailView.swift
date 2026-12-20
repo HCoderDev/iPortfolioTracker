@@ -13,6 +13,7 @@ struct ContractAssetDetailView: View {
     let asset: Asset
     
     @Query(sort: \Currency.code) private var currencies: [Currency]
+    @Query(sort: \Category.name) private var categories: [Category]
     @Query private var allAssets: [Asset]
     
     @State private var displayInINR = true
@@ -20,6 +21,10 @@ struct ContractAssetDetailView: View {
     @State private var transactionToEdit: AssetTransaction?
     @State private var selectedTab: ContractTab = .overview
     @State private var selectedXirrMode: XirrMode = .lifetime
+    @State private var showEditAssetSheet = false
+    @State private var showDeleteAssetConfirmation = false
+    @State private var showUpdateCashBalanceAlert = false
+    @State private var cashBalanceInput = ""
     
     // Notes & Reminders Sheet Triggers
     @State private var showAddNoteSheet = false
@@ -199,8 +204,11 @@ struct ContractAssetDetailView: View {
                     .padding(.horizontal)
                 
                 // Navigation Tabs
+                let visibleTabs = asset.holdingType.isCashPosition
+                    ? ContractTab.allCases.filter { $0 != .inflows }
+                    : ContractTab.allCases
                 Picker("View", selection: $selectedTab) {
-                    ForEach(ContractTab.allCases) { tab in
+                    ForEach(visibleTabs) { tab in
                         Text(tab.rawValue).tag(tab)
                     }
                 }
@@ -279,6 +287,57 @@ struct ContractAssetDetailView: View {
         .sheet(item: $reminderToEdit) { reminder in
             AssetReminderFormSheet(reminder: reminder, defaultAsset: asset)
         }
+        .sheet(isPresented: $showEditAssetSheet) {
+            AssetFormSheet(asset: asset, categories: categories)
+        }
+        .alert("Update Cash Balance", isPresented: $showUpdateCashBalanceAlert) {
+            TextField("Balance in \(categoryCurrencyCode)", text: $cashBalanceInput)
+                .keyboardType(.decimalPad)
+            Button("Cancel", role: .cancel) {}
+            Button("Update") {
+                if let newVal = Double(cashBalanceInput), newVal >= 0 {
+                    updateCashBalance(to: newVal)
+                }
+            }
+        } message: {
+            Text("Enter current cash balance in \(categoryCurrencyCode) for \(asset.name)")
+        }
+        .confirmationDialog("Delete \(asset.name)?", isPresented: $showDeleteAssetConfirmation, titleVisibility: .visible) {
+            Button("Delete Asset", role: .destructive) {
+                modelContext.delete(asset)
+                try? modelContext.save()
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This will permanently remove '\(asset.name)' and its transactions, notes, and reminders.")
+        }
+    }
+    
+    private func updateCashBalance(to newBalance: Double) {
+        let currentLocal = PortfolioMetrics.currentValue(for: asset)
+        let hasValueTxs = asset.transactions.contains { $0.config.affectsAssetValue }
+        if hasValueTxs {
+            let delta = newBalance - currentLocal
+            if abs(delta) > 0.0001 {
+                let rawType = delta > 0 ? "DEPOSIT" : "WITHDRAWAL"
+                let tx = AssetTransaction(
+                    type: delta > 0 ? .buy : .sell,
+                    rawType: rawType,
+                    units: 0,
+                    pricePerUnit: abs(delta),
+                    date: Date(),
+                    notes: "Cash balance adjustment",
+                    createdAt: Date(),
+                    asset: asset,
+                    broker: asset.broker
+                )
+                modelContext.insert(tx)
+            }
+        }
+        asset.currentPrice = newBalance
+        asset.lastUpdatedDate = Date()
+        try? modelContext.save()
     }
     
     // MARK: - Subviews
@@ -313,7 +372,11 @@ struct ContractAssetDetailView: View {
                     .clipShape(Capsule())
                 }
                 
-                if !asset.institutionName.isEmpty {
+                if let broker = asset.broker, !broker.name.isEmpty {
+                    Text("Broker: \(broker.name)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else if !asset.institutionName.isEmpty {
                     Text(asset.institutionName)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -323,13 +386,36 @@ struct ContractAssetDetailView: View {
             
             HStack(spacing: 10) {
                 Menu {
+                    if asset.holdingType.isCashPosition {
+                        Button {
+                            cashBalanceInput = String(format: "%.2f", PortfolioMetrics.currentValue(for: asset))
+                            showUpdateCashBalanceAlert = true
+                        } label: {
+                            Label("Update Cash Balance", systemImage: "indianrupeesign.circle")
+                        }
+                    }
+                    
+                    Button {
+                        showEditAssetSheet = true
+                    } label: {
+                        Label("Edit Asset", systemImage: "pencil")
+                    }
+                    
                     Button {
                         asset.isCompleted.toggle()
                     } label: {
                         Label(
-                            asset.isCompleted ? "Mark as Active Policy" : "Mark as Completed / Matured",
+                            asset.isCompleted ? "Mark as Active" : "Mark as Completed / Closed",
                             systemImage: asset.isCompleted ? "arrow.clockwise" : "flag.checkered"
                         )
+                    }
+                    
+                    Divider()
+                    
+                    Button(role: .destructive) {
+                        showDeleteAssetConfirmation = true
+                    } label: {
+                        Label("Delete Asset", systemImage: "trash")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -393,34 +479,53 @@ struct ContractAssetDetailView: View {
                             .foregroundStyle(isClosed ? .secondary : AppTheme.accent)
                     }
                     Spacer()
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Menu {
-                            Picker("XIRR Mode", selection: $selectedXirrMode) {
-                                ForEach(XirrMode.allCases) { mode in
-                                    Text(mode.title).tag(mode)
-                                }
-                            }
+                    if asset.holdingType.isCashPosition {
+                        Button {
+                            cashBalanceInput = String(format: "%.2f", PortfolioMetrics.currentValue(for: asset))
+                            showUpdateCashBalanceAlert = true
                         } label: {
-                            HStack(spacing: 3) {
-                                Text(selectedXirrMode.shortTitle + " XIRR")
-                                    .font(.caption)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.down")
-                                    .font(.caption2)
+                            HStack(spacing: 4) {
+                                Image(systemName: "pencil.circle.fill")
+                                Text("Update Balance")
                             }
-                            .foregroundStyle(.secondary)
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.accent.opacity(0.12))
+                            .foregroundStyle(AppTheme.accent)
+                            .clipShape(Capsule())
                         }
-                        if let xirr = xirrRate {
-                            Text(String(format: "%.2f%%", xirr))
-                                .font(.title3)
-                                .fontWeight(.bold)
-                                .lineLimit(1)
-                                .foregroundStyle(xirr >= 0 ? AppTheme.gain : AppTheme.loss)
-                        } else {
-                            Text("N/A")
-                                .font(.headline)
-                                .lineLimit(1)
+                        .buttonStyle(.plain)
+                    } else {
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Menu {
+                                Picker("XIRR Mode", selection: $selectedXirrMode) {
+                                    ForEach(XirrMode.allCases) { mode in
+                                        Text(mode.title).tag(mode)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(selectedXirrMode.shortTitle + " XIRR")
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.down")
+                                        .font(.caption2)
+                                }
                                 .foregroundStyle(.secondary)
+                            }
+                            if let xirr = xirrRate {
+                                Text(String(format: "%.2f%%", xirr))
+                                    .font(.title3)
+                                    .fontWeight(.bold)
+                                    .lineLimit(1)
+                                    .foregroundStyle(xirr >= 0 ? AppTheme.gain : AppTheme.loss)
+                            } else {
+                                Text("N/A")
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -460,13 +565,20 @@ struct ContractAssetDetailView: View {
     
     private var contractMetadataBanner: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Contract Details")
+            Text(asset.holdingType.isCashPosition ? "Cash Position Details" : "Contract Details")
                 .font(.caption)
                 .fontWeight(.bold)
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
             
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                if asset.holdingType.isCashPosition {
+                    if let broker = asset.broker, !broker.name.isEmpty {
+                        metadataItem(title: "Broker", value: broker.name, icon: "building.columns.fill")
+                    }
+                    metadataItem(title: "Net Worth", value: "Included", icon: "checkmark.circle.fill")
+                    metadataItem(title: "Inflows", value: "Excluded (Cash)", icon: "minus.circle.fill")
+                }
                 if asset.interestRate > 0 {
                     metadataItem(title: "Interest Rate", value: String(format: "%.2f%% p.a.", asset.interestRate), icon: "percent")
                 }
