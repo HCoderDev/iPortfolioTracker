@@ -225,7 +225,7 @@ struct BankingDashboardView: View {
             kpiCard(
                 title: "Lifetime Interest",
                 value: interestLifetime.formattedINRCompact(),
-                subtitle: "\(passiveIncomeEntries.count) entries",
+                subtitle: "\(passiveIncomeEntries.filter(\.isValidBankPassiveIncome).count) entries",
                 icon: "tray.full.fill",
                 color: .indigo
             )
@@ -586,6 +586,7 @@ struct BankingDashboardView: View {
             let yr = m >= 4 ? startYear : (startYear + 1)
             let total = passiveIncomeEntries
                 .filter { entry in
+                    entry.isValidBankPassiveIncome &&
                     cal.component(.year, from: entry.creditDate) == yr &&
                     cal.component(.month, from: entry.creditDate) == m
                 }
@@ -596,7 +597,7 @@ struct BankingDashboardView: View {
     
     private var fyWiseInterestData: [(fy: String, amount: Double)] {
         var map: [String: Decimal] = [:]
-        for entry in passiveIncomeEntries {
+        for entry in passiveIncomeEntries where entry.isValidBankPassiveIncome {
             map[entry.financialYear, default: Decimal.zero] += entry.grossAmount
         }
         return map.map { ($0.key, $0.value.doubleValue) }.sorted { $0.fy < $1.fy }

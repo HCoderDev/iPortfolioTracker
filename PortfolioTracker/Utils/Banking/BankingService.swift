@@ -311,7 +311,9 @@ final class BankingService {
         let linkedFDInt = (try? context.fetch(fdIntDesc))?.first
 
         if linkedFDInt == nil {
-            if tx.transactionType == .interestCredit && linkedIncome == nil, let acc = tx.account {
+            if tx.transactionType == .interestCredit && linkedIncome == nil,
+               let acc = tx.account,
+               !acc.isCashInHand && acc.accountType != .cash {
                 let inc = PassiveIncomeEntry(
                     incomeType: .savingsInterest,
                     bankName: acc.bankName,
@@ -521,6 +523,9 @@ final class BankingService {
         idempotencyKey: String? = nil,
         in context: ModelContext
     ) throws -> (transaction: BankTransaction, passiveIncome: PassiveIncomeEntry) {
+        guard !(account.isCashInHand || account.accountType == .cash) else {
+            throw BankingError.invalidAmount("Cash in Hand wallets cannot record bank passive interest.")
+        }
         guard grossInterest > 0 else {
             throw BankingError.invalidAmount("Interest amount must be greater than zero.")
         }

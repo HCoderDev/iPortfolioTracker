@@ -24,6 +24,9 @@ final class AppState: ObservableObject {
         let resolvedURL = storeURL ?? Self.defaultStoreURL()
         self.storeURL = resolvedURL
         self.modelContainer = Self.makeContainer(at: resolvedURL, inMemory: inMemory)
+        if !inMemory {
+            syncFISettingsFromDatabase(backfillIfMissingInDb: true)
+        }
     }
     
     static var preview: AppState {
@@ -31,6 +34,7 @@ final class AppState: ObservableObject {
     }
     
     func exportDatabaseDocument() throws -> SQLiteDatabaseDocument {
+        ensureFISettingsPersistedToDatabase()
         try flushStoreToDisk()
         return SQLiteDatabaseDocument(data: try Data(contentsOf: storeURL))
     }
@@ -53,13 +57,112 @@ final class AppState: ObservableObject {
             try await Task.sleep(nanoseconds: 150_000_000)
             try SQLiteDatabaseManager.replaceDatabase(at: storeURL, with: databaseData)
             modelContainer = Self.makeContainer(at: storeURL, inMemory: false)
+            syncFISettingsFromDatabase(backfillIfMissingInDb: false)
             storeReloadID = UUID()
             isReloadingStore = false
         } catch {
             modelContainer = Self.makeContainer(at: storeURL, inMemory: false)
+            syncFISettingsFromDatabase(backfillIfMissingInDb: false)
             storeReloadID = UUID()
             isReloadingStore = false
             throw error
+        }
+    }
+
+    func saveFISettings(
+        targetGoal: Double,
+        birthDate: Date,
+        monthlySIP: Double,
+        returnRate: Double,
+        inflationRate: Double,
+        safeWithdrawalRate: Double
+    ) {
+        let defaults = UserDefaults.standard
+        defaults.set(targetGoal, forKey: "fiTargetGoal")
+        defaults.set(birthDate.timeIntervalSince1970, forKey: "fiBirthDateTimeInterval")
+        defaults.set(monthlySIP, forKey: "fiMonthlySIP")
+        defaults.set(returnRate, forKey: "fiReturnRate")
+        defaults.set(inflationRate, forKey: "fiInflationRate")
+        defaults.set(safeWithdrawalRate, forKey: "fiSafeWithdrawalRate")
+
+        ensureUserExistsInStore()
+        SQLiteDatabaseManager.writeUserFISettings(
+            at: storeURL,
+            birthDate: birthDate,
+            targetGoal: targetGoal,
+            monthlySIP: monthlySIP,
+            returnRate: returnRate,
+            inflationRate: inflationRate,
+            safeWithdrawalRate: safeWithdrawalRate
+        )
+    }
+
+    func syncFISettingsFromDatabase(backfillIfMissingInDb: Bool) {
+        let defaults = UserDefaults.standard
+        let stored = SQLiteDatabaseManager.readUserFISettings(at: storeURL)
+
+        let hasAnyDbValue = stored?.birthDate != nil
+            || stored?.targetGoal != nil
+            || stored?.monthlySIP != nil
+            || stored?.returnRate != nil
+            || stored?.inflationRate != nil
+            || stored?.safeWithdrawalRate != nil
+
+        if let stored, hasAnyDbValue {
+            if let birthDate = stored.birthDate {
+                defaults.set(birthDate.timeIntervalSince1970, forKey: "fiBirthDateTimeInterval")
+            }
+            if let goal = stored.targetGoal, goal > 0 {
+                defaults.set(goal, forKey: "fiTargetGoal")
+            }
+            if let sip = stored.monthlySIP, sip >= 0 {
+                defaults.set(sip, forKey: "fiMonthlySIP")
+            }
+            if let ret = stored.returnRate, ret >= 0 {
+                defaults.set(ret, forKey: "fiReturnRate")
+            }
+            if let inf = stored.inflationRate, inf >= 0 {
+                defaults.set(inf, forKey: "fiInflationRate")
+            }
+            if let swr = stored.safeWithdrawalRate, swr > 0 {
+                defaults.set(swr, forKey: "fiSafeWithdrawalRate")
+            }
+        } else if backfillIfMissingInDb, defaults.object(forKey: "fiBirthDateTimeInterval") != nil {
+            ensureFISettingsPersistedToDatabase()
+        }
+    }
+
+    private func ensureFISettingsPersistedToDatabase() {
+        let stored = SQLiteDatabaseManager.readUserFISettings(at: storeURL)
+        guard stored?.birthDate == nil else { return }
+
+        let defaults = UserDefaults.standard
+        let birthTs = defaults.object(forKey: "fiBirthDateTimeInterval") as? Double
+            ?? FICalculator.defaultBirthDate.timeIntervalSince1970
+        let targetGoal = defaults.object(forKey: "fiTargetGoal") as? Double ?? FICalculator.defaultTargetGoal
+        let monthlySIP = defaults.object(forKey: "fiMonthlySIP") as? Double ?? FICalculator.defaultMonthlySIP
+        let returnRate = defaults.object(forKey: "fiReturnRate") as? Double ?? FICalculator.defaultReturnRate
+        let inflationRate = defaults.object(forKey: "fiInflationRate") as? Double ?? FICalculator.defaultInflationRate
+        let swr = defaults.object(forKey: "fiSafeWithdrawalRate") as? Double ?? FICalculator.defaultSWR
+
+        ensureUserExistsInStore()
+        SQLiteDatabaseManager.writeUserFISettings(
+            at: storeURL,
+            birthDate: Date(timeIntervalSince1970: birthTs),
+            targetGoal: targetGoal,
+            monthlySIP: monthlySIP,
+            returnRate: returnRate,
+            inflationRate: inflationRate,
+            safeWithdrawalRate: swr
+        )
+    }
+
+    private func ensureUserExistsInStore() {
+        let descriptor = FetchDescriptor<User>()
+        let existing = (try? modelContainer.mainContext.fetch(descriptor)) ?? []
+        if existing.isEmpty {
+            modelContainer.mainContext.insert(User(username: "Portfolio User"))
+            try? modelContainer.mainContext.save()
         }
     }
     

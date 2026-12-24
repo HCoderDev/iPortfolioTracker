@@ -95,6 +95,9 @@ struct PassiveIncomeView: View {
            raw.contains("EMPLOYER") || raw.contains("EMPLOYEE") || raw.contains("CONTRIBUTION") {
             return false
         }
+        if tx.asset?.holdingType == .bankBalance {
+            return raw.contains("INTEREST") && PassiveIncomePreferences.isTransactionTypeAllowed(tx)
+        }
         if tx.asset?.holdingType.isNonUnitized == true && tx.config.closesAsset {
             // Principal maturity payouts are non-income capital returns
             return false
@@ -350,6 +353,7 @@ struct PassiveIncomeView: View {
         let allowBankEntries = (selectedIncomeFilter == .all || selectedIncomeFilter == .interest)
         
         for entry in bankIncomeEntries {
+            guard entry.isValidBankPassiveIncome else { continue }
             let entryYear = calendar.component(.year, from: entry.creditDate)
             yearsSet.insert(entryYear)
             if !hasAnyYear || entryYear < minYear {

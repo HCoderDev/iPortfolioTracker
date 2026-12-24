@@ -634,7 +634,19 @@ struct BankTransactionSheet: View {
                 
                 if txType.isInvestmentFlow {
                     Section {
-                        Label("Investment Outflows and Redemptions are capital movements and cannot be marked as Expense or Income.", systemImage: "info.circle")
+                        Label("Investment Outflows and Redemptions are capital movements and cannot be marked as Expense or Bank Passive Income.", systemImage: "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if txType.isInterestIncome && !isCashAccount {
+                    Section {
+                        Label("Bank Interest counts toward your Bank Passive Income & Interest Analytics.", systemImage: "indianrupeesign.circle")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.profit)
+                    }
+                } else if effectiveSide == .credit {
+                    Section {
+                        Label("Statement credit only — updates bank balance, not counted as Bank Passive Income (dividends & other passive incomes are tracked separately).", systemImage: "info.circle")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

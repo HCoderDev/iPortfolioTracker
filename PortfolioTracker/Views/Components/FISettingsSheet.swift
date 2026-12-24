@@ -7,6 +7,7 @@ import SwiftUI
 
 struct FISettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var appState: AppState
     
     @AppStorage("fiTargetGoal") private var targetGoal: Double = FICalculator.defaultTargetGoal
     @AppStorage("fiBirthDateTimeInterval") private var birthDateTimeInterval: Double = FICalculator.defaultBirthDate.timeIntervalSince1970
@@ -165,18 +166,24 @@ struct FISettingsSheet: View {
     }
     
     private func save() {
-        if let newGoal = Double(inputTargetGoalString), newGoal > 0 {
-            targetGoal = newGoal
-        }
-        if let newSIP = Double(inputSIPString), newSIP >= 0 {
-            monthlySIP = newSIP
-        }
-        if let newReturn = Double(inputReturnRateString), newReturn >= 0 {
-            returnRate = newReturn
-        }
-        if let newInf = Double(inputInflationRateString), newInf >= 0 {
-            inflationRate = newInf
-        }
+        let newGoal = Double(inputTargetGoalString).flatMap { $0 > 0 ? $0 : nil } ?? targetGoal
+        let newSIP = Double(inputSIPString).flatMap { $0 >= 0 ? $0 : nil } ?? monthlySIP
+        let newReturn = Double(inputReturnRateString).flatMap { $0 >= 0 ? $0 : nil } ?? returnRate
+        let newInf = Double(inputInflationRateString).flatMap { $0 >= 0 ? $0 : nil } ?? inflationRate
+
+        targetGoal = newGoal
+        monthlySIP = newSIP
+        returnRate = newReturn
+        inflationRate = newInf
         birthDateTimeInterval = birthDate.timeIntervalSince1970
+
+        appState.saveFISettings(
+            targetGoal: newGoal,
+            birthDate: birthDate,
+            monthlySIP: newSIP,
+            returnRate: newReturn,
+            inflationRate: newInf,
+            safeWithdrawalRate: safeWithdrawalRate
+        )
     }
 }

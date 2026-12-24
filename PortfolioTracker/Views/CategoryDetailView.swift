@@ -183,7 +183,10 @@ struct CategoryDetailView: View {
                 let bal = bank.currentBalance.doubleValue
                 let fdVal = bank.totalActiveFDValue.doubleValue
                 let fdPrin = bank.activeFixedDeposits.reduce(Decimal.zero) { $0 + $1.principalAmount }.doubleValue
-                let bankInt = bank.passiveIncomeEntries.reduce(Decimal.zero) { $0 + $1.grossAmount }.doubleValue
+                let bankInt = bank.passiveIncomeEntries
+                    .filter(\.isValidBankPassiveIncome)
+                    .reduce(Decimal.zero) { $0 + $1.grossAmount }
+                    .doubleValue
                 totalInvested += bal + fdPrin
                 totalCurrentValue += bal + fdVal
                 totalLifetimeDividend += bankInt

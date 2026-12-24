@@ -456,6 +456,10 @@ enum BankIncomeType: String, CaseIterable, Identifiable, Codable {
             return "FD Interest"
         }
     }
+
+    var isBankInterest: Bool {
+        true
+    }
 }
 
 enum FDAlertUrgency: String, CaseIterable, Identifiable {

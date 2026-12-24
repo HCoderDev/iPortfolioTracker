@@ -31,6 +31,24 @@ final class PassiveIncomeEntry {
         get { BankIncomeType(rawValue: incomeTypeRaw) ?? .savingsInterest }
         set { incomeTypeRaw = newValue.rawValue }
     }
+
+    /// Only genuine bank/FD interest entries on non-cash bank accounts count as Bank Passive Income.
+    /// Dividends, rental/salary credits, and other non-bank entries are tracked separately.
+    var isValidBankPassiveIncome: Bool {
+        if let acc = bankAccount {
+            if acc.isCashInHand || acc.accountType == .cash {
+                return false
+            }
+            if let txId = linkedBankTransactionId,
+               let linkedTx = acc.transactions.first(where: { $0.id == txId }) {
+                let t = linkedTx.transactionType
+                guard t.isInterestIncome || t == .fdClosure || t == .fdRenewal else {
+                    return false
+                }
+            }
+        }
+        return incomeType.isBankInterest
+    }
     
     init(
         id: UUID = UUID(),

@@ -18,6 +18,8 @@ struct BankAccountDetailView: View {
     @State private var cardToPay: CreditCard?
     @State private var showEditAccount = false
     @State private var showArchiveAlert = false
+    @State private var showStatementImportSheet = false
+    @State private var showPromptCopiedToast = false
     @State private var typeFilter: BankTransactionType? = nil
     @State private var transactionToEdit: BankTransaction?
     @State private var transactionToDelete: BankTransaction?
@@ -46,7 +48,7 @@ struct BankAccountDetailView: View {
     
     private var interestThisFY: Decimal {
         account.passiveIncomeEntries
-            .filter { $0.financialYear == currentFY }
+            .filter { $0.isValidBankPassiveIncome && $0.financialYear == currentFY }
             .reduce(Decimal.zero) { $0 + $1.grossAmount }
     }
     
@@ -132,6 +134,10 @@ struct BankAccountDetailView: View {
                             Button { showCreateCard = true } label: {
                                 Label("Add Card", systemImage: "creditcard.fill")
                             }.buttonStyle(.bordered).tint(.indigo).controlSize(.small)
+
+                            Button { showStatementImportSheet = true } label: {
+                                Label("Import / LLM Prompt", systemImage: "square.and.arrow.down")
+                            }.buttonStyle(.bordered).tint(AppTheme.accent).controlSize(.small)
                         }
                     }
                 }
@@ -324,6 +330,26 @@ struct BankAccountDetailView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    Button { showStatementImportSheet = true } label: {
+                        Label("Import Statement (Excel / CSV)", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        let start = Calendar.current.date(byAdding: .month, value: -1, to: Date()) ?? Date()
+                        let prompt = BankStatementImportEngine.generateLLMPrompt(
+                            for: account,
+                            startDate: start,
+                            endDate: Date(),
+                            existingTransactions: account.transactions
+                        )
+                        UIPasteboard.general.string = prompt
+                        withAnimation { showPromptCopiedToast = true }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                            withAnimation { showPromptCopiedToast = false }
+                        }
+                    } label: {
+                        Label("Copy LLM Prompt (Last 1 Month)", systemImage: "doc.on.doc")
+                    }
+                    Divider()
                     Button { showEditAccount = true } label: {
                         Label("Edit Account", systemImage: "pencil")
                     }
@@ -360,6 +386,26 @@ struct BankAccountDetailView: View {
         }
         .sheet(item: $transactionToEdit) { tx in
             EditBankTransactionSheet(transaction: tx)
+        }
+        .sheet(isPresented: $showStatementImportSheet) {
+            BankStatementImportView(account: account)
+        }
+        .overlay(alignment: .top) {
+            if showPromptCopiedToast {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(AppTheme.profit)
+                    Text("LLM Statement Prompt Copied!")
+                        .font(.caption.weight(.bold))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial)
+                .clipShape(Capsule())
+                .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
+                .padding(.top, 10)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
         .confirmationDialog(
             "Delete Statement Entry?",
@@ -447,6 +493,14 @@ struct BankTransactionRow: View {
                             .padding(.vertical, 1)
                             .background(AppTheme.warning.opacity(0.18))
                             .foregroundStyle(AppTheme.warning)
+                            .clipShape(Capsule())
+                    } else if tx.transactionType.isInterestIncome && tx.account?.isCashInHand != true && tx.account?.accountType != .cash {
+                        Text("PASSIVE INCOME")
+                            .font(.system(size: 8, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(AppTheme.profit.opacity(0.15))
+                            .foregroundStyle(AppTheme.profit)
                             .clipShape(Capsule())
                     } else if tx.transactionType.isInvestmentFlow {
                         Text("INVESTMENT")

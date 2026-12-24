@@ -117,6 +117,7 @@ enum BankingPortfolioIntegration {
     ) -> Decimal {
         entries
             .filter { entry in
+                guard entry.isValidBankPassiveIncome else { return false }
                 guard let fy = financialYear else { return true }
                 return entry.financialYear == fy
             }
@@ -133,6 +134,7 @@ enum BankingPortfolioIntegration {
     ) -> Decimal {
         entries
             .filter { entry in
+                entry.isValidBankPassiveIncome &&
                 entry.bankAccount?.id == account.id &&
                 (financialYear == nil || entry.financialYear == financialYear)
             }
@@ -212,7 +214,7 @@ enum BankingPortfolioIntegration {
         var categoryRateCache: [PersistentIdentifier: Double] = [:]
         
         for entry in bankEntries {
-            guard PassiveIncomePreferences.isBankIncomeEntryAllowed(entry) else { continue }
+            guard entry.isValidBankPassiveIncome && PassiveIncomePreferences.isBankIncomeEntryAllowed(entry) else { continue }
             let cat: ConsolidatedPassiveIncomeCategory = entry.incomeType.categoryBucket == "FD Interest"
                 ? .fdInterest
                 : .bankSavingsInterest
@@ -245,6 +247,9 @@ enum BankingPortfolioIntegration {
             }
             let asset = tx.asset
             if asset?.holdingType.isNonUnitized == true && tx.config.closesAsset {
+                continue
+            }
+            if asset?.holdingType == .bankBalance && !raw.contains("INTEREST") {
                 continue
             }
             let category = asset?.category

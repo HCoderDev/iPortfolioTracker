@@ -135,6 +135,10 @@ struct EditBankTransactionSheet: View {
                         Label("Synced with Passive Income: interest edits update gross interest, TDS, and net credit.", systemImage: "indianrupeesign.circle")
                             .font(.caption)
                             .foregroundStyle(AppTheme.profit)
+                    } else if !isTypeLocked && effectiveSide == .credit {
+                        Label("Statement credit only — not counted as Bank Passive Income (dividends & other passive incomes are tracked separately).", systemImage: "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 

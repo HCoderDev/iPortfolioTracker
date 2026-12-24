@@ -24,6 +24,7 @@ struct BankInterestIncomeView: View {
     
     private var filteredEntries: [PassiveIncomeEntry] {
         passiveIncomeEntries.filter { entry in
+            guard entry.isValidBankPassiveIncome else { return false }
             if selectedFY != "All FYs" && entry.financialYear != selectedFY { return false }
             if selectedTypeFilter == "Savings Interest" && entry.incomeType.categoryBucket != "Bank Savings Interest" { return false }
             if selectedTypeFilter == "FD Interest" && entry.incomeType.categoryBucket != "FD Interest" { return false }
