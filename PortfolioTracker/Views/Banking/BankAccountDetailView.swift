@@ -19,6 +19,7 @@ struct BankAccountDetailView: View {
     @State private var showEditAccount = false
     @State private var showArchiveAlert = false
     @State private var showStatementImportSheet = false
+    @State private var showStatementExportSheet = false
     @State private var showPromptCopiedToast = false
     @State private var typeFilter: BankTransactionType? = nil
     @State private var transactionToEdit: BankTransaction?
@@ -110,6 +111,10 @@ struct BankAccountDetailView: View {
                             Button { showTransferSheet = true } label: {
                                 Label("Transfer", systemImage: "arrow.left.arrow.right")
                             }.buttonStyle(.bordered).controlSize(.small)
+
+                            Button { showStatementExportSheet = true } label: {
+                                Label("Export XLSX", systemImage: "square.and.arrow.up")
+                            }.buttonStyle(.bordered).tint(AppTheme.accent).controlSize(.small)
                         } else {
                             Button { txSheetContext = BankTransactionSheetContext(account: account, initialType: .deposit) } label: {
                                 Label("Add Money", systemImage: "plus.circle.fill")
@@ -138,6 +143,10 @@ struct BankAccountDetailView: View {
                             Button { showStatementImportSheet = true } label: {
                                 Label("Import / LLM Prompt", systemImage: "square.and.arrow.down")
                             }.buttonStyle(.bordered).tint(AppTheme.accent).controlSize(.small)
+
+                            Button { showStatementExportSheet = true } label: {
+                                Label("Export XLSX", systemImage: "square.and.arrow.up")
+                            }.buttonStyle(.bordered).tint(AppTheme.accentSecondary).controlSize(.small)
                         }
                     }
                 }
@@ -333,6 +342,9 @@ struct BankAccountDetailView: View {
                     Button { showStatementImportSheet = true } label: {
                         Label("Import Statement (Excel / CSV)", systemImage: "square.and.arrow.down")
                     }
+                    Button { showStatementExportSheet = true } label: {
+                        Label("Export Statement (.xlsx)", systemImage: "square.and.arrow.up")
+                    }
                     Button {
                         let start = Calendar.current.date(byAdding: .month, value: -1, to: Date()) ?? Date()
                         let prompt = BankStatementImportEngine.generateLLMPrompt(
@@ -389,6 +401,9 @@ struct BankAccountDetailView: View {
         }
         .sheet(isPresented: $showStatementImportSheet) {
             BankStatementImportView(account: account)
+        }
+        .sheet(isPresented: $showStatementExportSheet) {
+            BankStatementExportView(account: account)
         }
         .overlay(alignment: .top) {
             if showPromptCopiedToast {
