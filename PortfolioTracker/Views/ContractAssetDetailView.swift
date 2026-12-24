@@ -13,8 +13,7 @@ struct ContractAssetDetailView: View {
     let asset: Asset
     
     @Query(sort: \Currency.code) private var currencies: [Currency]
-    @Query(sort: \Category.name) private var categories: [Category]
-    @Query private var allAssets: [Asset]
+    @State private var cachedPortfolioNetWorthINR: Double? = nil
     
     @State private var displayInINR = true
     @State private var showAddTransaction = false
@@ -150,19 +149,14 @@ struct ContractAssetDetailView: View {
     
     private var categoryTotalValueINR: Double {
         guard let cat = asset.category else { return assetValueINR }
-        let categoryAssets = allAssets.filter { $0.category?.persistentModelID == cat.persistentModelID }
         let rate = PortfolioMetrics.currentInrExchangeRate(for: cat, currencies: currencies)
-        return categoryAssets.reduce(0.0) { sum, a in
+        return cat.assets.reduce(0.0) { sum, a in
             sum + PortfolioMetrics.currentValueInINR(for: a, rate: rate)
         }
     }
     
     private var portfolioTotalNetWorthINR: Double {
-        allAssets.reduce(0.0) { sum, a in
-            guard let cat = a.category else { return sum + PortfolioMetrics.currentValue(for: a) }
-            let rate = PortfolioMetrics.currentInrExchangeRate(for: cat, currencies: currencies)
-            return sum + PortfolioMetrics.currentValueInINR(for: a, rate: rate)
-        }
+        cachedPortfolioNetWorthINR ?? categoryTotalValueINR
     }
     
     private var categoryAllocationPercentage: Double {
@@ -288,7 +282,37 @@ struct ContractAssetDetailView: View {
             AssetReminderFormSheet(reminder: reminder, defaultAsset: asset)
         }
         .sheet(isPresented: $showEditAssetSheet) {
-            AssetFormSheet(asset: asset, categories: categories)
+            EditAssetFormSheetLoader(asset: asset)
+        }
+        .task(id: "\(asset.persistentModelID)-\(asset.transactions.count)-\(asset.currentPrice)") {
+            let assets = (try? modelContext.fetch(FetchDescriptor<Asset>())) ?? []
+            let rateByCode = Dictionary(uniqueKeysWithValues: currencies.map { ($0.code, $0.exchangeRate) })
+            var catRates: [PersistentIdentifier: Double] = [:]
+            var total = 0.0
+            for a in assets {
+                guard let cat = a.category else {
+                    total += PortfolioMetrics.currentValue(for: a)
+                    continue
+                }
+                let catID = cat.persistentModelID
+                let rate: Double
+                if let cached = catRates[catID] {
+                    rate = cached
+                } else {
+                    let resolved: Double
+                    if cat.currencyCode == "INR" {
+                        resolved = 1.0
+                    } else if let curRate = rateByCode[cat.currencyCode], curRate > 0 {
+                        resolved = curRate
+                    } else {
+                        resolved = cat.lastInrExchangeRate ?? 1.0
+                    }
+                    catRates[catID] = resolved
+                    rate = resolved
+                }
+                total += PortfolioMetrics.currentValueInINR(for: a, rate: rate)
+            }
+            cachedPortfolioNetWorthINR = total
         }
         .alert("Update Cash Balance", isPresented: $showUpdateCashBalanceAlert) {
             TextField("Balance in \(categoryCurrencyCode)", text: $cashBalanceInput)

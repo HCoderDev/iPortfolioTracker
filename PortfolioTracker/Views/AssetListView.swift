@@ -647,6 +647,15 @@ struct AssetFormSheet: View {
     }
 }
 
+struct EditAssetFormSheetLoader: View {
+    @Query(sort: \Category.name) private var categories: [Category]
+    let asset: Asset
+
+    var body: some View {
+        AssetFormSheet(asset: asset, categories: categories)
+    }
+}
+
 extension Double {
     fileprivate var formattedPlain: String {
         if self.truncatingRemainder(dividingBy: 1) == 0 {

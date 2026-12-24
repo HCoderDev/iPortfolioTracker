@@ -14,8 +14,6 @@ struct ExpensesDashboardView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ExpenseEntry.expenseDate, order: .reverse) private var allExpenses: [ExpenseEntry]
     @Query(sort: \ExpenseCategory.name) private var expenseCategories: [ExpenseCategory]
-    @Query(sort: \BankAccount.nickname) private var bankAccounts: [BankAccount]
-    @Query(sort: \CreditCard.cardName) private var creditCards: [CreditCard]
     
     @State private var periodType: ExpensePeriodType = .monthly
     @State private var selectedYear: Int = max(BankingPortfolioIntegration.expenseTrackingStartYear, Calendar.current.component(.year, from: Date()))
@@ -484,9 +482,9 @@ struct ExpensesDashboardView: View {
 struct RecordExpenseSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @Query(sort: \ExpenseCategory.name) private var expenseCategories: [ExpenseCategory]
-    @Query(sort: \BankAccount.nickname) private var bankAccounts: [BankAccount]
-    @Query(sort: \CreditCard.cardName) private var creditCards: [CreditCard]
+    @Query(filter: #Predicate<ExpenseCategory> { !$0.isArchived }, sort: \ExpenseCategory.name) private var expenseCategories: [ExpenseCategory]
+    @Query(filter: #Predicate<BankAccount> { $0.statusRaw != "Archived" }, sort: \BankAccount.nickname) private var bankAccounts: [BankAccount]
+    @Query(filter: #Predicate<CreditCard> { $0.statusRaw == "Active" }, sort: \CreditCard.cardName) private var creditCards: [CreditCard]
     
     @State private var paymentSource: ExpensePaymentSource = .cashInHand
     @State private var selectedBankAccount: BankAccount?

@@ -57,6 +57,11 @@ final class BankingService {
         in context: ModelContext
     ) throws -> BankInstitution {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var exactDesc = FetchDescriptor<BankInstitution>(predicate: #Predicate { $0.name == trimmed })
+        exactDesc.fetchLimit = 1
+        if let exact = (try? context.fetch(exactDesc))?.first {
+            return exact
+        }
         let existing = (try? context.fetch(FetchDescriptor<BankInstitution>())) ?? []
         if let found = existing.first(where: { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }) {
             return found
@@ -208,8 +213,9 @@ final class BankingService {
             }
         }
         if let key = idempotencyKey {
-            let existing = (try? context.fetch(FetchDescriptor<BankTransaction>())) ?? []
-            if let dup = existing.first(where: { $0.idempotencyKey == key }) {
+            var dupDesc = FetchDescriptor<BankTransaction>(predicate: #Predicate { $0.idempotencyKey == key })
+            dupDesc.fetchLimit = 1
+            if let dup = (try? context.fetch(dupDesc))?.first {
                 return dup
             }
         }
@@ -259,11 +265,13 @@ final class BankingService {
         description: String,
         referenceNumber: String?,
         notes: String?,
+        transactionType: BankTransactionType? = nil,
         entrySide: LedgerEntrySide? = nil,
         tdsAmount: Decimal? = nil,
         in context: ModelContext
     ) throws {
-        if tx.transactionType == .fdRenewal {
+        let effectiveType = transactionType ?? tx.transactionType
+        if effectiveType == .fdRenewal {
             guard amount >= 0 else {
                 throw BankingError.invalidAmount("Amount cannot be negative.")
             }
@@ -273,12 +281,19 @@ final class BankingService {
             }
         }
         
+        let oldType = tx.transactionType
         let oldAmount = tx.amount
         let cleanDesc = description.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanRef = referenceNumber?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanNotes = notes?.trimmingCharacters(in: .whitespacesAndNewlines)
         
         tx.transactionDate = date
+        if let newType = transactionType, newType != tx.transactionType {
+            tx.transactionType = newType
+            if entrySide == nil && newType != .adjustment {
+                tx.entrySide = newType.defaultSide
+            }
+        }
         tx.txDescription = cleanDesc.isEmpty ? tx.transactionType.rawValue : cleanDesc
         tx.referenceNumber = (cleanRef?.isEmpty == false) ? cleanRef : nil
         tx.notes = (cleanNotes?.isEmpty == false) ? cleanNotes : nil
@@ -287,10 +302,38 @@ final class BankingService {
         }
         
         // Sync linked PassiveIncomeEntry & FDInterestTransaction if this is an interest credit/payout
-        let allIncome = (try? context.fetch(FetchDescriptor<PassiveIncomeEntry>())) ?? []
-        let linkedIncome = allIncome.first { $0.linkedBankTransactionId == tx.id }
-        let allFDInt = (try? context.fetch(FetchDescriptor<FDInterestTransaction>())) ?? []
-        let linkedFDInt = allFDInt.first { $0.linkedBankTransactionId == tx.id }
+        let targetTxID = tx.id
+        var incDesc = FetchDescriptor<PassiveIncomeEntry>(predicate: #Predicate { $0.linkedBankTransactionId == targetTxID })
+        incDesc.fetchLimit = 1
+        var linkedIncome = (try? context.fetch(incDesc))?.first
+        var fdIntDesc = FetchDescriptor<FDInterestTransaction>(predicate: #Predicate { $0.linkedBankTransactionId == targetTxID })
+        fdIntDesc.fetchLimit = 1
+        let linkedFDInt = (try? context.fetch(fdIntDesc))?.first
+
+        if linkedFDInt == nil {
+            if tx.transactionType == .interestCredit && linkedIncome == nil, let acc = tx.account {
+                let inc = PassiveIncomeEntry(
+                    incomeType: .savingsInterest,
+                    bankName: acc.bankName,
+                    bankAccount: acc,
+                    linkedBankTransactionId: tx.id,
+                    grossAmount: amount,
+                    tdsAmount: tdsAmount ?? Decimal.zero,
+                    creditDate: date,
+                    idempotencyKey: "bank-int-\(tx.id.uuidString)",
+                    notes: tx.notes
+                )
+                context.insert(inc)
+                acc.passiveIncomeEntries.append(inc)
+                linkedIncome = inc
+            } else if tx.transactionType != .interestCredit, let inc = linkedIncome {
+                if let acc = inc.bankAccount {
+                    acc.passiveIncomeEntries.removeAll { $0.id == inc.id }
+                }
+                context.delete(inc)
+                linkedIncome = nil
+            }
+        }
         
         if linkedIncome != nil || linkedFDInt != nil {
             let gross = amount
@@ -331,8 +374,11 @@ final class BankingService {
         
         // Sync paired transfer transaction if this is part of an inter-account transfer
         if let groupID = tx.transferGroupId {
-            let allTxs = (try? context.fetch(FetchDescriptor<BankTransaction>())) ?? []
-            for peer in allTxs where peer.transferGroupId == groupID && peer.id != tx.id {
+            let peerDesc = FetchDescriptor<BankTransaction>(
+                predicate: #Predicate { $0.transferGroupId == groupID && $0.id != targetTxID }
+            )
+            let peers = (try? context.fetch(peerDesc)) ?? []
+            for peer in peers {
                 peer.amount = tx.amount
                 peer.transactionDate = date
                 peer.referenceNumber = tx.referenceNumber
@@ -344,8 +390,11 @@ final class BankingService {
         
         // Sync linked CreditCardTransaction if this was a Credit Card Bill Payment
         if let ccTxId = tx.linkedCreditCardTransactionId {
-            let allCCTx = (try? context.fetch(FetchDescriptor<CreditCardTransaction>())) ?? []
-            for ccTx in allCCTx where ccTx.id == ccTxId || ccTx.linkedBankTransactionId == tx.id {
+            let ccDesc = FetchDescriptor<CreditCardTransaction>(
+                predicate: #Predicate { $0.id == ccTxId || $0.linkedBankTransactionId == targetTxID }
+            )
+            let matchingCCTxs = (try? context.fetch(ccDesc)) ?? []
+            for ccTx in matchingCCTxs {
                 ccTx.amount = tx.amount
                 ccTx.transactionDate = date
                 ccTx.referenceNumber = tx.referenceNumber
@@ -354,26 +403,41 @@ final class BankingService {
             }
         }
         
-        // Sync linked ExpenseEntry if one exists
-        let allExpenses = (try? context.fetch(FetchDescriptor<ExpenseEntry>())) ?? []
-        if let linkedExp = allExpenses.first(where: { $0.id == tx.linkedExpenseId || $0.linkedBankTransactionId == tx.id }) {
-            linkedExp.amount = tx.amount
-            linkedExp.expenseDate = date
-            linkedExp.title = tx.txDescription
-            linkedExp.notes = tx.notes
+        // Sync or unlink ExpenseEntry depending on updated type/side
+        var expDesc: FetchDescriptor<ExpenseEntry>
+        if let expId = tx.linkedExpenseId {
+            expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.id == expId || $0.linkedBankTransactionId == targetTxID })
+        } else {
+            expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.linkedBankTransactionId == targetTxID })
+        }
+        expDesc.fetchLimit = 1
+        if let linkedExp = (try? context.fetch(expDesc))?.first {
+            if tx.transactionType.canLinkAsExpense && tx.entrySide == .debit {
+                linkedExp.amount = tx.amount
+                linkedExp.expenseDate = date
+                linkedExp.title = tx.txDescription
+                linkedExp.notes = tx.notes
+            } else {
+                context.delete(linkedExp)
+                tx.linkedExpenseId = nil
+            }
         }
         
         let stamp = Date().formatted(date: .abbreviated, time: .shortened)
-        tx.auditLog = (tx.auditLog ?? "") + "\nEdited on \(stamp) (prev \(oldAmount.formattedINR()) → \(tx.amount.formattedINR()))"
+        let typeChangeNote = oldType != tx.transactionType ? ", \(oldType.rawValue) → \(tx.transactionType.rawValue)" : ""
+        tx.auditLog = (tx.auditLog ?? "") + "\nEdited on \(stamp) (prev \(oldAmount.formattedINR()) → \(tx.amount.formattedINR())\(typeChangeNote))"
         tx.account?.updatedAt = Date()
         try context.save()
     }
     
     static func deleteBankTransaction(_ tx: BankTransaction, in context: ModelContext) throws {
+        let targetTxID = tx.id
         // 1. Delete paired transfer side if transferGroupId exists
         if let groupID = tx.transferGroupId {
-            let allTxs = (try? context.fetch(FetchDescriptor<BankTransaction>())) ?? []
-            let peers = allTxs.filter { $0.transferGroupId == groupID && $0.id != tx.id }
+            let peerDesc = FetchDescriptor<BankTransaction>(
+                predicate: #Predicate { $0.transferGroupId == groupID && $0.id != targetTxID }
+            )
+            let peers = (try? context.fetch(peerDesc)) ?? []
             for peer in peers {
                 if let peerAcc = peer.account {
                     peerAcc.transactions.removeAll { $0.id == peer.id }
@@ -384,8 +448,9 @@ final class BankingService {
         }
         
         // 2. Delete linked PassiveIncomeEntry records
-        let allIncome = (try? context.fetch(FetchDescriptor<PassiveIncomeEntry>())) ?? []
-        for entry in allIncome where entry.linkedBankTransactionId == tx.id {
+        let incomeDesc = FetchDescriptor<PassiveIncomeEntry>(predicate: #Predicate { $0.linkedBankTransactionId == targetTxID })
+        let linkedIncomeEntries = (try? context.fetch(incomeDesc)) ?? []
+        for entry in linkedIncomeEntries {
             if let acc = entry.bankAccount {
                 acc.passiveIncomeEntries.removeAll { $0.id == entry.id }
             }
@@ -393,8 +458,9 @@ final class BankingService {
         }
         
         // 3. Delete linked FDInterestTransaction records
-        let allFDInt = (try? context.fetch(FetchDescriptor<FDInterestTransaction>())) ?? []
-        for fdInt in allFDInt where fdInt.linkedBankTransactionId == tx.id {
+        let fdIntDesc = FetchDescriptor<FDInterestTransaction>(predicate: #Predicate { $0.linkedBankTransactionId == targetTxID })
+        let linkedFDInts = (try? context.fetch(fdIntDesc)) ?? []
+        for fdInt in linkedFDInts {
             if let fd = fdInt.fixedDeposit {
                 fd.tdsDeductedTotal = max(Decimal.zero, fd.tdsDeductedTotal - fdInt.tdsAmount)
                 fd.interestTransactions.removeAll { $0.id == fdInt.id }
@@ -404,22 +470,24 @@ final class BankingService {
         }
         
         // 4. Delete linked ExpenseEntry if present
+        let expDesc: FetchDescriptor<ExpenseEntry>
         if let expId = tx.linkedExpenseId {
-            let allExp = (try? context.fetch(FetchDescriptor<ExpenseEntry>())) ?? []
-            for exp in allExp where exp.id == expId || exp.linkedBankTransactionId == tx.id {
-                context.delete(exp)
-            }
+            expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.id == expId || $0.linkedBankTransactionId == targetTxID })
         } else {
-            let allExp = (try? context.fetch(FetchDescriptor<ExpenseEntry>())) ?? []
-            for exp in allExp where exp.linkedBankTransactionId == tx.id {
-                context.delete(exp)
-            }
+            expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.linkedBankTransactionId == targetTxID })
+        }
+        let matchingExps = (try? context.fetch(expDesc)) ?? []
+        for exp in matchingExps {
+            context.delete(exp)
         }
         
         // 5. Delete paired CreditCardTransaction if this was a Credit Card Bill Payment
         if let ccTxId = tx.linkedCreditCardTransactionId {
-            let allCCTx = (try? context.fetch(FetchDescriptor<CreditCardTransaction>())) ?? []
-            for ccTx in allCCTx where ccTx.id == ccTxId || ccTx.linkedBankTransactionId == tx.id {
+            let ccDesc = FetchDescriptor<CreditCardTransaction>(
+                predicate: #Predicate { $0.id == ccTxId || $0.linkedBankTransactionId == targetTxID }
+            )
+            let matchingCCTxs = (try? context.fetch(ccDesc)) ?? []
+            for ccTx in matchingCCTxs {
                 if let card = ccTx.creditCard {
                     card.transactions.removeAll { $0.id == ccTx.id }
                     card.updatedAt = Date()
@@ -460,8 +528,9 @@ final class BankingService {
         let netCredit = (grossInterest - safeTDS).rounded(scale: 2)
         
         if let key = idempotencyKey {
-            let existingIncome = (try? context.fetch(FetchDescriptor<PassiveIncomeEntry>())) ?? []
-            if existingIncome.contains(where: { $0.idempotencyKey == key }) {
+            var dupIncomeDesc = FetchDescriptor<PassiveIncomeEntry>(predicate: #Predicate { $0.idempotencyKey == key })
+            dupIncomeDesc.fetchLimit = 1
+            if ((try? context.fetch(dupIncomeDesc))?.isEmpty == false) {
                 throw BankingError.duplicateOperation("This interest credit has already been recorded.")
             }
         }
@@ -965,8 +1034,11 @@ final class BankingService {
         }
         
         let execIdempotencyKey = "maturity-exec-\(fd.id.uuidString)"
-        let existingInstructions = (try? context.fetch(FetchDescriptor<FDMaturityInstruction>())) ?? []
-        if existingInstructions.contains(where: { $0.idempotencyKey == execIdempotencyKey && $0.executionStatus == .executed }) {
+        var instrDesc = FetchDescriptor<FDMaturityInstruction>(
+            predicate: #Predicate { $0.idempotencyKey == execIdempotencyKey && $0.executionStatusRaw == "Executed" }
+        )
+        instrDesc.fetchLimit = 1
+        if ((try? context.fetch(instrDesc))?.isEmpty == false) {
             throw BankingError.duplicateOperation("Maturity execution already completed for \(fd.displayName).")
         }
         
@@ -983,8 +1055,7 @@ final class BankingService {
             manualMaturityAmountOverride: manualMaturityOverride
         )
         
-        let allFDs = (try? context.fetch(FetchDescriptor<FixedDeposit>())) ?? []
-        let rootID = findRootFDId(for: fd, in: allFDs)
+        let rootID = findRootFDId(for: fd, in: context)
         
         // Record unrecognized interest in FDInterestTransaction & PassiveIncomeEntry ONCE (never double counting!)
         let unrecognizedGross = quote.unrecognizedGrossInterest
@@ -1386,6 +1457,19 @@ final class BankingService {
     
     // MARK: - Renewal Lineage Helpers
     
+    static func findRootFDId(for fd: FixedDeposit, in context: ModelContext) -> UUID {
+        var current = fd
+        var visited: Set<UUID> = [fd.id]
+        while let parentID = current.parentFDId, !visited.contains(parentID) {
+            var parentDesc = FetchDescriptor<FixedDeposit>(predicate: #Predicate { $0.id == parentID })
+            parentDesc.fetchLimit = 1
+            guard let parent = (try? context.fetch(parentDesc))?.first else { break }
+            visited.insert(parentID)
+            current = parent
+        }
+        return current.id
+    }
+
     static func findRootFDId(for fd: FixedDeposit, in allFDs: [FixedDeposit]) -> UUID {
         var current = fd
         var visited: Set<UUID> = [fd.id]
@@ -1432,15 +1516,16 @@ final class BankingService {
         for category: Category? = nil,
         in context: ModelContext
     ) throws -> BankAccount {
-        let allAccounts = (try? context.fetch(FetchDescriptor<BankAccount>())) ?? []
+        let cashDesc = FetchDescriptor<BankAccount>(
+            predicate: #Predicate { $0.isCashInHand == true || $0.accountTypeRaw == "Cash in Hand" }
+        )
+        let cashAccounts = (try? context.fetch(cashDesc)) ?? []
         if let cat = category {
-            if let existingInCat = allAccounts.first(where: {
-                ($0.isCashInHand || $0.accountType == .cash) && $0.category?.persistentModelID == cat.persistentModelID
-            }) {
+            if let existingInCat = cashAccounts.first(where: { $0.category?.persistentModelID == cat.persistentModelID }) {
                 return existingInCat
             }
         }
-        if let anyCash = allAccounts.first(where: { $0.isCashInHand || $0.accountType == .cash }) {
+        if let anyCash = cashAccounts.first {
             if let cat = category, anyCash.category == nil {
                 anyCash.category = cat
                 if !cat.bankAccounts.contains(where: { $0.id == anyCash.id }) {
@@ -1504,8 +1589,8 @@ final class BankingService {
     // MARK: - Expense Categories CRUD
     
     static func seedDefaultExpenseCategoriesIfNeeded(in context: ModelContext) throws {
-        let existing = (try? context.fetch(FetchDescriptor<ExpenseCategory>())) ?? []
-        guard existing.isEmpty else { return }
+        let count = (try? context.fetchCount(FetchDescriptor<ExpenseCategory>())) ?? 0
+        guard count == 0 else { return }
         let defaults: [(String, String, String)] = [
             ("Groceries", "cart.fill", "30D158"),
             ("Dining & Food", "fork.knife", "FF9F0A"),
@@ -1587,8 +1672,15 @@ final class BankingService {
         merchant: String? = nil,
         in context: ModelContext
     ) throws {
-        let allExp = (try? context.fetch(FetchDescriptor<ExpenseEntry>())) ?? []
-        let existing = allExp.first { $0.id == bankTransaction.linkedExpenseId || $0.linkedBankTransactionId == bankTransaction.id }
+        let targetBankTxID = bankTransaction.id
+        var expDesc: FetchDescriptor<ExpenseEntry>
+        if let expId = bankTransaction.linkedExpenseId {
+            expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.id == expId || $0.linkedBankTransactionId == targetBankTxID })
+        } else {
+            expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.linkedBankTransactionId == targetBankTxID })
+        }
+        expDesc.fetchLimit = 1
+        let existing = (try? context.fetch(expDesc))?.first
         
         if !linkAsExpense {
             if let exp = existing {
@@ -1829,10 +1921,12 @@ final class BankingService {
         ccTx.referenceNumber = referenceNumber?.trimmingCharacters(in: .whitespacesAndNewlines)
         ccTx.notes = notes?.trimmingCharacters(in: .whitespacesAndNewlines)
         
+        let ccTxID = ccTx.id
         // Sync paired bank bill payment if applicable
         if let bankTxId = ccTx.linkedBankTransactionId {
-            let allBankTx = (try? context.fetch(FetchDescriptor<BankTransaction>())) ?? []
-            for bTx in allBankTx where bTx.id == bankTxId {
+            let bankTxDesc = FetchDescriptor<BankTransaction>(predicate: #Predicate { $0.id == bankTxId })
+            let matchingBankTxs = (try? context.fetch(bankTxDesc)) ?? []
+            for bTx in matchingBankTxs {
                 bTx.amount = ccTx.amount
                 bTx.transactionDate = date
                 bTx.referenceNumber = ccTx.referenceNumber
@@ -1842,8 +1936,14 @@ final class BankingService {
         }
         
         // Sync linked ExpenseEntry
-        let allExp = (try? context.fetch(FetchDescriptor<ExpenseEntry>())) ?? []
-        let existingExp = allExp.first { $0.id == ccTx.linkedExpenseId || $0.linkedCreditCardTransactionId == ccTx.id }
+        var expDesc: FetchDescriptor<ExpenseEntry>
+        if let expId = ccTx.linkedExpenseId {
+            expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.id == expId || $0.linkedCreditCardTransactionId == ccTxID })
+        } else {
+            expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.linkedCreditCardTransactionId == ccTxID })
+        }
+        expDesc.fetchLimit = 1
+        let existingExp = (try? context.fetch(expDesc))?.first
         if markAsExpense {
             if let exp = existingExp {
                 exp.title = ccTx.txDescription
@@ -1878,16 +1978,26 @@ final class BankingService {
     }
     
     static func deleteCreditCardTransaction(_ ccTx: CreditCardTransaction, in context: ModelContext) throws {
+        let ccTxID = ccTx.id
         // Delete linked ExpenseEntry
-        let allExp = (try? context.fetch(FetchDescriptor<ExpenseEntry>())) ?? []
-        for exp in allExp where exp.id == ccTx.linkedExpenseId || exp.linkedCreditCardTransactionId == ccTx.id {
+        let expDesc: FetchDescriptor<ExpenseEntry>
+        if let expId = ccTx.linkedExpenseId {
+            expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.id == expId || $0.linkedCreditCardTransactionId == ccTxID })
+        } else {
+            expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.linkedCreditCardTransactionId == ccTxID })
+        }
+        let matchingExps = (try? context.fetch(expDesc)) ?? []
+        for exp in matchingExps {
             context.delete(exp)
         }
         
         // Delete paired BankTransaction if this was a bill payment
         if let bankTxId = ccTx.linkedBankTransactionId {
-            let allBankTx = (try? context.fetch(FetchDescriptor<BankTransaction>())) ?? []
-            for bTx in allBankTx where bTx.id == bankTxId || bTx.linkedCreditCardTransactionId == ccTx.id {
+            let bankTxDesc = FetchDescriptor<BankTransaction>(
+                predicate: #Predicate { $0.id == bankTxId || $0.linkedCreditCardTransactionId == ccTxID }
+            )
+            let matchingBankTxs = (try? context.fetch(bankTxDesc)) ?? []
+            for bTx in matchingBankTxs {
                 if let acc = bTx.account {
                     acc.transactions.removeAll { $0.id == bTx.id }
                     acc.updatedAt = Date()

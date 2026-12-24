@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class BankInstitution {
+    #Index<BankInstitution>([\.name])
     var id: UUID = UUID()
     var name: String = ""
     var shortCode: String = ""

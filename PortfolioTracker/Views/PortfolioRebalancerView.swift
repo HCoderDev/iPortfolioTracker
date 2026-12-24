@@ -20,29 +20,36 @@ struct PortfolioRebalancerView: View {
     
     // MARK: - Computations
     
-    private var categoryValues: [PersistentIdentifier: Double] {
+    private func computeCategoryValues() -> [PersistentIdentifier: Double] {
         var dict: [PersistentIdentifier: Double] = [:]
+        let rateByCode = Dictionary(uniqueKeysWithValues: currencies.map { ($0.code, $0.exchangeRate) })
+        let assetsByCategory = Dictionary(grouping: allAssets, by: { $0.category?.persistentModelID })
+        let banksByCategory = Dictionary(
+            grouping: bankAccounts.filter { $0.status != .archived && $0.category != nil },
+            by: { $0.category!.persistentModelID }
+        )
+
         for category in categories {
-            let assetsInCat = allAssets.filter { $0.category?.persistentModelID == category.persistentModelID }
+            let assetsInCat = assetsByCategory[category.persistentModelID] ?? []
             var sumVal = 0.0
-            let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
+            let rate: Double = {
+                if category.currencyCode == "INR" { return 1.0 }
+                if let curRate = rateByCode[category.currencyCode], curRate > 0 { return curRate }
+                return category.lastInrExchangeRate ?? 1.0
+            }()
             for asset in assetsInCat {
                 let units = PortfolioMetrics.totalUnits(for: asset)
                 guard units > 0 else { continue }
                 sumVal += PortfolioMetrics.currentValue(for: asset) * rate
             }
             if category.isBankCategory {
-                for bank in bankAccounts where bank.category?.persistentModelID == category.persistentModelID && bank.status != .archived {
+                for bank in (banksByCategory[category.persistentModelID] ?? []) {
                     sumVal += (bank.currentBalance + bank.totalActiveFDValue).doubleValue
                 }
             }
             dict[category.persistentModelID] = sumVal
         }
         return dict
-    }
-    
-    private var totalPortfolioValue: Double {
-        categoryValues.values.reduce(0.0, +)
     }
     
     private var totalTargetsSum: Double {
@@ -85,10 +92,9 @@ struct PortfolioRebalancerView: View {
         }
     }
     
-    private var calculatedTrades: [RebalanceTrade] {
+    private func calculatedTrades(from categoryValues: [PersistentIdentifier: Double], totalVal: Double) -> [RebalanceTrade] {
         guard isTargetSetupValid else { return [] }
         
-        let totalVal = totalPortfolioValue
         var trades: [RebalanceTrade] = []
         for cat in categories {
             let currentVal = categoryValues[cat.persistentModelID] ?? 0.0
@@ -139,13 +145,14 @@ struct PortfolioRebalancerView: View {
                     // Warning sheet prompt
                     unconfiguredTargetsCard
                 } else {
-
+                    let catValues = computeCategoryValues()
+                    let totalVal = catValues.values.reduce(0.0, +)
                     
                     // Portfolio Allocation & Drift Visuals Section
-                    driftAnalysisSection
+                    driftAnalysisSection(categoryValues: catValues, totalVal: totalVal)
                     
                     // Recommended Trades Section
-                    recommendedTradesSection
+                    recommendedTradesSection(categoryValues: catValues, totalVal: totalVal)
                 }
                 
                 Spacer(minLength: 40)
@@ -221,7 +228,7 @@ struct PortfolioRebalancerView: View {
     
 
     
-    private var driftAnalysisSection: some View {
+    private func driftAnalysisSection(categoryValues: [PersistentIdentifier: Double], totalVal: Double) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("PORTFOLIO DRIFT ANALYSIS")
                 .font(.caption2)
@@ -230,8 +237,6 @@ struct PortfolioRebalancerView: View {
                 .padding(.horizontal)
             
             VStack(spacing: 20) {
-                let totalVal = totalPortfolioValue
-                
                 ForEach(categories) { category in
                     let catVal = categoryValues[category.persistentModelID] ?? 0.0
                     let actualPercent = totalVal > 0 ? (catVal / totalVal) * 100.0 : 0.0
@@ -285,7 +290,7 @@ struct PortfolioRebalancerView: View {
         }
     }
     
-    private var recommendedTradesSection: some View {
+    private func recommendedTradesSection(categoryValues: [PersistentIdentifier: Double], totalVal: Double) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("RECOMMENDED REBALANCING TRADES")
                 .font(.caption2)
@@ -294,7 +299,7 @@ struct PortfolioRebalancerView: View {
                 .padding(.horizontal)
             
             VStack(spacing: 0) {
-                let trades = calculatedTrades
+                let trades = calculatedTrades(from: categoryValues, totalVal: totalVal)
                 let activeTrades = trades.filter { $0.action != .hold }
                 
                 if activeTrades.isEmpty {

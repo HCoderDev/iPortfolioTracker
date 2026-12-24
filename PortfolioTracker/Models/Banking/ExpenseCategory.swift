@@ -9,6 +9,7 @@ import SwiftUI
 
 @Model
 final class ExpenseCategory {
+    #Index<ExpenseCategory>([\.name])
     var id: UUID = UUID()
     var name: String = ""
     var iconName: String = "tag.fill"

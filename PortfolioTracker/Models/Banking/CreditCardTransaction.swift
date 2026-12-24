@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class CreditCardTransaction {
+    #Index<CreditCardTransaction>([\.id], [\.transactionDate], [\.linkedBankTransactionId])
     var id: UUID = UUID()
     var creditCard: CreditCard?
     var transactionDate: Date = Date()

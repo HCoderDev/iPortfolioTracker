@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class PortfolioSnapshot {
+    #Index<PortfolioSnapshot>([\.date])
     var date: Date
     var note: String? = ""
     var totalValueINR: Double

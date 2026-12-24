@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class PassiveIncomeEntry {
+    #Index<PassiveIncomeEntry>([\.id], [\.creditDate], [\.linkedBankTransactionId], [\.idempotencyKey])
     var id: UUID = UUID()
     var incomeSourceRaw: String = "Bank Interest Income"
     var incomeTypeRaw: String = BankIncomeType.savingsInterest.rawValue

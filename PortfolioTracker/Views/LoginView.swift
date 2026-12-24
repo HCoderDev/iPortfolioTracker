@@ -66,7 +66,8 @@ struct LoginView: View {
         let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedUsername.isEmpty else { return }
         
-        let descriptor = FetchDescriptor<User>()
+        var descriptor = FetchDescriptor<User>()
+        descriptor.fetchLimit = 1
         if let existingUser = try? modelContext.fetch(descriptor).first {
             if existingUser.username.isEmpty {
                 existingUser.username = trimmedUsername

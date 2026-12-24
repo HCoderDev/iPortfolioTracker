@@ -39,6 +39,7 @@ enum BuyDecisionRating: String, CaseIterable, Identifiable, Codable {
 
 @Model
 final class BuyDecisionHelper {
+    #Index<BuyDecisionHelper>([\.updatedAt], [\.ticker])
     var id: UUID
     var name: String
     var ticker: String

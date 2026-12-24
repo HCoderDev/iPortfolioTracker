@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class AssetNote {
+    #Index<AssetNote>([\.date])
     var title: String
     var noteDescription: String
     var date: Date

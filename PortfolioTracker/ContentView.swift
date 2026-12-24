@@ -195,94 +195,9 @@ struct SidebarView: View {
     @Binding var selection: NavigationItem?
     @Binding var showLayoutSettings: Bool
     
-    @Query(sort: \Category.name) private var categories: [Category]
-    @Query(sort: \Asset.name) private var assets: [Asset]
-    @Query(sort: \Currency.code) private var currencies: [Currency]
-    @Query(sort: \BankAccount.nickname) private var bankAccounts: [BankAccount]
-    @Query(sort: \FixedDeposit.maturityDate) private var fixedDeposits: [FixedDeposit]
-    @Query(sort: \CreditCard.cardName) private var creditCards: [CreditCard]
-    
-    private var totalNetworth: Double {
-        let assetsTotal = assets.reduce(0.0) { sum, asset in
-            guard let cat = asset.category else { return sum }
-            let rate = PortfolioMetrics.currentInrExchangeRate(for: cat, currencies: currencies)
-            return sum + PortfolioMetrics.currentValueInINR(for: asset, rate: rate)
-        }
-        let bankingTotal = BankingPortfolioIntegration.totalBankingAssetsINR(
-            accounts: bankAccounts,
-            fixedDeposits: fixedDeposits,
-            creditCards: creditCards
-        )
-        return assetsTotal + bankingTotal
-    }
-    
-    private var fiSummaryText: String {
-        @AppStorage("fiTargetGoal") var targetGoal: Double = FICalculator.defaultTargetGoal
-        @AppStorage("fiBirthDateTimeInterval") var birthDateTimeInterval: Double = FICalculator.defaultBirthDate.timeIntervalSince1970
-        @AppStorage("fiMonthlySIP") var monthlySIP: Double = FICalculator.defaultMonthlySIP
-        @AppStorage("fiReturnRate") var returnRate: Double = FICalculator.defaultReturnRate
-        @AppStorage("fiInflationRate") var inflationRate: Double = FICalculator.defaultInflationRate
-        @AppStorage("fiSafeWithdrawalRate") var safeWithdrawalRate: Double = FICalculator.defaultSWR
-        
-        let projection = FICalculator.projectFI(
-            currentNetWorth: totalNetworth,
-            targetGoal: targetGoal,
-            birthDate: Date(timeIntervalSince1970: birthDateTimeInterval),
-            monthlySIP: monthlySIP,
-            returnRate: returnRate,
-            inflationRate: inflationRate,
-            safeWithdrawalRate: safeWithdrawalRate
-        )
-        
-        if projection.monthsNeeded == 0 {
-            return "ACHIEVED! 🎉"
-        } else {
-            let yrs = projection.monthsNeeded / 12
-            let mos = projection.monthsNeeded % 12
-            return "\(yrs)y \(mos)m (\(projection.progressPercentage.formatted1)%)"
-        }
-    }
-
-    
     var body: some View {
         List(selection: $selection) {
-            Section("PORTFOLIO SUMMARY") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("NETWORTH (EST.)")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.secondary)
-                    
-                    Text("₹\(totalNetworth.formattedComma)")
-                        .font(.system(size: 18, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(AppTheme.accent)
-                    
-                    HStack(spacing: 12) {
-                        Label("\(categories.count) Categories", systemImage: "square.grid.2x2")
-                        Label("\(assets.count) Assets", systemImage: "chart.bar")
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    
-                    Divider()
-                        .padding(.vertical, 2)
-                    
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("TIME TO FI")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.secondary)
-                            Text(fiSummaryText)
-                                .font(.system(size: 13, weight: .bold, design: .rounded))
-                                .foregroundStyle(AppTheme.accent)
-                        }
-                        Spacer()
-                        Image(systemName: "flame.fill")
-                            .foregroundStyle(.orange)
-                    }
-                }
-                .padding(.vertical, 4)
-            }
+            SidebarPortfolioSummarySection()
             
             Section("OVERVIEW") {
                 NavigationLink(value: NavigationItem.dashboard) {
@@ -487,6 +402,114 @@ struct SplashScreenView: View {
             withAnimation(.easeOut(duration: 1.2).repeatForever(autoreverses: true)) {
                 isAnimating = true
             }
+        }
+    }
+}
+
+private struct SidebarPortfolioSummarySection: View {
+    @Query(sort: \Category.name) private var categories: [Category]
+    @Query(sort: \Asset.name) private var assets: [Asset]
+    @Query(sort: \Currency.code) private var currencies: [Currency]
+    @Query(sort: \BankAccount.nickname) private var bankAccounts: [BankAccount]
+    @Query(sort: \FixedDeposit.maturityDate) private var fixedDeposits: [FixedDeposit]
+    @Query(sort: \CreditCard.cardName) private var creditCards: [CreditCard]
+
+    @AppStorage("fiTargetGoal") private var targetGoal: Double = FICalculator.defaultTargetGoal
+    @AppStorage("fiBirthDateTimeInterval") private var birthDateTimeInterval: Double = FICalculator.defaultBirthDate.timeIntervalSince1970
+    @AppStorage("fiMonthlySIP") private var monthlySIP: Double = FICalculator.defaultMonthlySIP
+    @AppStorage("fiReturnRate") private var returnRate: Double = FICalculator.defaultReturnRate
+    @AppStorage("fiInflationRate") private var inflationRate: Double = FICalculator.defaultInflationRate
+    @AppStorage("fiSafeWithdrawalRate") private var safeWithdrawalRate: Double = FICalculator.defaultSWR
+
+    private var totalNetworth: Double {
+        let rateByCode = Dictionary(uniqueKeysWithValues: currencies.map { ($0.code, $0.exchangeRate) })
+        var categoryRates: [PersistentIdentifier: Double] = [:]
+        let assetsTotal = assets.reduce(0.0) { sum, asset in
+            guard let cat = asset.category else { return sum }
+            let catID = cat.persistentModelID
+            let rate: Double
+            if let cached = categoryRates[catID] {
+                rate = cached
+            } else {
+                let resolved: Double
+                if cat.currencyCode == "INR" {
+                    resolved = 1.0
+                } else if let curRate = rateByCode[cat.currencyCode], curRate > 0 {
+                    resolved = curRate
+                } else {
+                    resolved = cat.lastInrExchangeRate ?? 1.0
+                }
+                categoryRates[catID] = resolved
+                rate = resolved
+            }
+            return sum + PortfolioMetrics.currentValueInINR(for: asset, rate: rate)
+        }
+        let bankingTotal = BankingPortfolioIntegration.totalBankingAssetsINR(
+            accounts: bankAccounts,
+            fixedDeposits: fixedDeposits,
+            creditCards: creditCards
+        )
+        return assetsTotal + bankingTotal
+    }
+
+    private func fiSummaryText(netWorth: Double) -> String {
+        let projection = FICalculator.projectFI(
+            currentNetWorth: netWorth,
+            targetGoal: targetGoal,
+            birthDate: Date(timeIntervalSince1970: birthDateTimeInterval),
+            monthlySIP: monthlySIP,
+            returnRate: returnRate,
+            inflationRate: inflationRate,
+            safeWithdrawalRate: safeWithdrawalRate
+        )
+
+        if projection.monthsNeeded == 0 {
+            return "ACHIEVED! 🎉"
+        } else {
+            let yrs = projection.monthsNeeded / 12
+            let mos = projection.monthsNeeded % 12
+            return "\(yrs)y \(mos)m (\(projection.progressPercentage.formatted1)%)"
+        }
+    }
+
+    var body: some View {
+        let netWorth = totalNetworth
+        Section("PORTFOLIO SUMMARY") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("NETWORTH (EST.)")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.secondary)
+
+                Text("₹\(netWorth.formattedComma)")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(AppTheme.accent)
+
+                HStack(spacing: 12) {
+                    Label("\(categories.count) Categories", systemImage: "square.grid.2x2")
+                    Label("\(assets.count) Assets", systemImage: "chart.bar")
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("TIME TO FI")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        Text(fiSummaryText(netWorth: netWorth))
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                    Spacer()
+                    Image(systemName: "flame.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+            .padding(.vertical, 4)
         }
     }
 }

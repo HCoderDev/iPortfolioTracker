@@ -77,127 +77,44 @@ struct CategoryDetailView: View {
     @State private var showConfigureCmpFirstAlert = false
     @State private var sortOption: AssetSortOption = .investedDesc
     @State private var groupingMode: AssetGroupingMode = .subcategory
-    
-    private func sortAssets(_ list: [Asset]) -> [Asset] {
+    @State private var cachedSnapshot: PreparedCategorySnapshot? = nil
+
+    private struct AssetMetricCache {
+        let currentValue: Double
+        let investedValue: Double
+        let xirr: Double?
+    }
+
+    private struct PreparedCategorySnapshot {
+        let rate: Double
+        let isConversionActive: Bool
+        let activeAssets: [Asset]
+        let soldOffAssets: [Asset]
+        let metricsByAssetID: [PersistentIdentifier: AssetMetricCache]
+        let summaryData: (invested: Double, currentValue: Double, unrealizedGL: Double, realizedPL: Double, totalPL: Double, xirr: Double?, lifetimeInvested: Double, lifetimeRetrieved: Double, lifetimeDividend: Double)
+        let assetAllocation: [PieSlice]
+        let subCategoryAllocation: [PieSlice]
+        let brokerAllocationItems: [PortfolioMetrics.BrokerAllocationItem]
+    }
+
+    private var snapshotKey: String {
+        let assetSig = category.assets.map { a in
+            let txAgg = a.transactions.reduce(0.0) { $0 + $1.units + $1.pricePerUnit }
+            return "\(a.persistentModelID)-\(a.name)-\(a.currentPrice)-\(a.isCompleted)-\(a.holdingTypeRaw ?? "")-\(a.subCategory?.persistentModelID.hashValue ?? 0)-\(a.broker?.persistentModelID.hashValue ?? 0)-\(a.transactions.count)-\(txAgg)"
+        }.joined(separator: "|")
+        let currencySig = currencies.map { "\($0.code):\($0.exchangeRate)" }.joined(separator: ",")
+        let bankSig = category.isBankCategory ? category.bankAccounts.map { "\($0.id):\($0.statusRaw):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ",") : ""
+        return "\(category.persistentModelID)#\(category.currencyCode)#\(category.isConvertToInr)#\(category.lastInrExchangeRate ?? 0)#\(selectedXirrMode.rawValue)#\(currencySig)#\(bankSig)#\(assetSig)"
+    }
+
+    private func computePreparedSnapshot() -> PreparedCategorySnapshot {
         let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
         let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
-        
-        switch sortOption {
-        case .nameAsc:
-            return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        case .nameDesc:
-            return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedDescending }
-        case .investedDesc:
-            let map = Dictionary(uniqueKeysWithValues: list.map { ($0.persistentModelID, isConversionActive ? PortfolioMetrics.investedValueInINR(for: $0, rate: rate) : PortfolioMetrics.investedValue(for: $0)) })
-            return list.sorted { a, b in
-                let v1 = map[a.persistentModelID] ?? 0.0
-                let v2 = map[b.persistentModelID] ?? 0.0
-                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
-        case .investedAsc:
-            let map = Dictionary(uniqueKeysWithValues: list.map { ($0.persistentModelID, isConversionActive ? PortfolioMetrics.investedValueInINR(for: $0, rate: rate) : PortfolioMetrics.investedValue(for: $0)) })
-            return list.sorted { a, b in
-                let v1 = map[a.persistentModelID] ?? 0.0
-                let v2 = map[b.persistentModelID] ?? 0.0
-                return v1 != v2 ? v1 < v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
-        case .currentValueDesc:
-            let map = Dictionary(uniqueKeysWithValues: list.map { ($0.persistentModelID, isConversionActive ? PortfolioMetrics.currentValueInINR(for: $0, rate: rate) : PortfolioMetrics.currentValue(for: $0)) })
-            return list.sorted { a, b in
-                let v1 = map[a.persistentModelID] ?? 0.0
-                let v2 = map[b.persistentModelID] ?? 0.0
-                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
-        case .gainLossDesc:
-            let map = Dictionary(uniqueKeysWithValues: list.map { asset -> (PersistentIdentifier, Double) in
-                let cur = isConversionActive ? PortfolioMetrics.currentValueInINR(for: asset, rate: rate) : PortfolioMetrics.currentValue(for: asset)
-                let inv = isConversionActive ? PortfolioMetrics.investedValueInINR(for: asset, rate: rate) : PortfolioMetrics.investedValue(for: asset)
-                return (asset.persistentModelID, cur - inv)
-            })
-            return list.sorted { a, b in
-                let v1 = map[a.persistentModelID] ?? 0.0
-                let v2 = map[b.persistentModelID] ?? 0.0
-                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
-        case .xirrDesc:
-            let map = Dictionary(uniqueKeysWithValues: list.map { asset -> (PersistentIdentifier, Double) in
-                let x = isConversionActive ? PortfolioMetrics.xirrInINR(for: asset, rate: rate, mode: .lifetime) : PortfolioMetrics.xirr(for: asset, mode: .lifetime)
-                return (asset.persistentModelID, x ?? -Double.greatestFiniteMagnitude)
-            })
-            return list.sorted { a, b in
-                let v1 = map[a.persistentModelID] ?? -Double.greatestFiniteMagnitude
-                let v2 = map[b.persistentModelID] ?? -Double.greatestFiniteMagnitude
-                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
-        }
-    }
-    
-    private var sortedFilteredActiveAssets: [Asset] {
-        sortAssets(filteredActiveAssets)
-    }
-    
-    private var sortedFilteredSoldOffAssets: [Asset] {
-        sortAssets(filteredSoldOffAssets)
-    }
-    
-    private var assetsBySubCategory: [(subCategory: SubCategory?, assets: [Asset])] {
-        let active = sortedFilteredActiveAssets
-        let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
-        let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
-        var groups: [(subCategory: SubCategory?, assets: [Asset])] = []
-        
-        let sortedSubs = category.subCategories.sorted(by: { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
-        for subCat in sortedSubs {
-            let subCatAssets = active.filter { $0.subCategory?.persistentModelID == subCat.persistentModelID }
-            if !subCatAssets.isEmpty {
-                groups.append((subCategory: subCat, assets: subCatAssets))
-            }
-        }
-        
-        let unassignedAssets = active.filter { $0.subCategory == nil }
-        if !unassignedAssets.isEmpty {
-            groups.append((subCategory: nil, assets: unassignedAssets))
-        }
-        
-        if sortOption == .investedDesc || sortOption == .currentValueDesc {
-            groups.sort { g1, g2 in
-                let v1 = g1.assets.reduce(0.0) { $0 + (isConversionActive ? PortfolioMetrics.currentValueInINR(for: $1, rate: rate) : PortfolioMetrics.currentValue(for: $1)) }
-                let v2 = g2.assets.reduce(0.0) { $0 + (isConversionActive ? PortfolioMetrics.currentValueInINR(for: $1, rate: rate) : PortfolioMetrics.currentValue(for: $1)) }
-                return v1 > v2
-            }
-        }
-        
-        return groups
-    }
-    
-    private var allAssets: [Asset] {
-        category.assets
-    }
-    
-    private var activeAssets: [Asset] {
-        allAssets.filter { !PortfolioMetrics.isSoldOff($0) }
-    }
-    
-    private var soldOffAssets: [Asset] {
-        allAssets.filter { asset in
-            PortfolioMetrics.isSoldOff(asset)
-        }
-    }
-    
-    private var filteredActiveAssets: [Asset] {
-        if searchText.isEmpty { return activeAssets }
-        return activeAssets.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
-    }
-    
-    private var filteredSoldOffAssets: [Asset] {
-        if searchText.isEmpty { return soldOffAssets }
-        return soldOffAssets.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
-    }
-    
-    private var summaryData: (invested: Double, currentValue: Double, unrealizedGL: Double, realizedPL: Double, totalPL: Double, xirr: Double?, lifetimeInvested: Double, lifetimeRetrieved: Double, lifetimeDividend: Double) {
-        let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
-        let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
-        
+
+        var active: [Asset] = []
+        var soldOff: [Asset] = []
+        var metricsMap: [PersistentIdentifier: AssetMetricCache] = [:]
+
         var totalInvested = 0.0
         var totalCurrentValue = 0.0
         var totalRealizedPL = 0.0
@@ -205,15 +122,42 @@ struct CategoryDetailView: View {
         var totalLifetimeRetrieved = 0.0
         var totalLifetimeDividend = 0.0
         var allCashFlows: [CashFlow] = []
-        
-        for asset in allAssets {
-            if isConversionActive {
-                let currentValue = PortfolioMetrics.currentValueInINR(for: asset, rate: rate)
-                let invested = PortfolioMetrics.investedValueInINR(for: asset, rate: rate)
-                totalInvested += invested
-                totalCurrentValue += currentValue
-                
-                if !asset.holdingType.isCashPosition {
+
+        var assetSlices: [PieSlice] = []
+        var subCatValues: [String: Double] = [:]
+
+        for asset in category.assets {
+            let sold = PortfolioMetrics.isSoldOff(asset)
+            let localCurrent = PortfolioMetrics.currentValue(for: asset)
+            let localInvested = PortfolioMetrics.investedValue(for: asset)
+            let currentVal = isConversionActive ? localCurrent * rate : localCurrent
+            let investedVal = isConversionActive ? PortfolioMetrics.investedValueInINR(for: asset, rate: rate) : localInvested
+            let assetXirr = isConversionActive
+                ? PortfolioMetrics.xirrInINR(for: asset, rate: rate, mode: selectedXirrMode)
+                : PortfolioMetrics.xirr(for: asset, mode: selectedXirrMode)
+
+            metricsMap[asset.persistentModelID] = AssetMetricCache(
+                currentValue: currentVal,
+                investedValue: investedVal,
+                xirr: assetXirr
+            )
+
+            if sold {
+                soldOff.append(asset)
+            } else {
+                active.append(asset)
+                if currentVal > 0 {
+                    assetSlices.append(PieSlice(label: asset.name, value: currentVal))
+                    let subName = asset.subCategory?.name ?? "Unassigned"
+                    subCatValues[subName, default: 0.0] += currentVal
+                }
+            }
+
+            totalInvested += investedVal
+            totalCurrentValue += currentVal
+
+            if !asset.holdingType.isCashPosition {
+                if isConversionActive {
                     let fifoResult = FifoCalculator.calculateInINR(transactions: asset.transactions, categoryExchangeRate: rate)
                     let div = PortfolioMetrics.lifetimeDividendInINR(for: asset, rate: rate)
                     totalRealizedPL += fifoResult.realizedProfitLoss
@@ -221,14 +165,7 @@ struct CategoryDetailView: View {
                     totalLifetimeRetrieved += fifoResult.lifetimeRetrieved
                     totalLifetimeDividend += div
                     allCashFlows.append(contentsOf: PortfolioMetrics.cashFlowsInINR(for: asset, rate: rate, mode: selectedXirrMode))
-                }
-            } else {
-                let currentValue = PortfolioMetrics.currentValue(for: asset)
-                let invested = PortfolioMetrics.investedValue(for: asset)
-                totalInvested += invested
-                totalCurrentValue += currentValue
-                
-                if !asset.holdingType.isCashPosition {
+                } else {
                     let fifoResult = FifoCalculator.calculate(transactions: asset.transactions)
                     let div = PortfolioMetrics.lifetimeDividend(for: asset)
                     totalRealizedPL += fifoResult.realizedProfitLoss
@@ -239,7 +176,7 @@ struct CategoryDetailView: View {
                 }
             }
         }
-        
+
         if category.isBankCategory {
             let activeBanks = category.bankAccounts.filter { $0.status != .archived }
             for bank in activeBanks {
@@ -250,66 +187,123 @@ struct CategoryDetailView: View {
                 totalInvested += bal + fdPrin
                 totalCurrentValue += bal + fdVal
                 totalLifetimeDividend += bankInt
-            }
-        }
-        
-        let unrealizedGL = totalCurrentValue - totalInvested
-        let totalPL = unrealizedGL + totalRealizedPL
-        let xirr = XirrCalculator.calculateXirr(cashFlows: allCashFlows)
-        return (totalInvested, totalCurrentValue, unrealizedGL, totalRealizedPL, totalPL, xirr, totalLifetimeInvested, totalLifetimeRetrieved, totalLifetimeDividend)
-    }
-    
-    private var assetAllocation: [PieSlice] {
-        let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
-        let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
-        
-        var slices = activeAssets.compactMap { asset -> PieSlice? in
-            let value = isConversionActive ? PortfolioMetrics.currentValueInINR(for: asset, rate: rate) : PortfolioMetrics.currentValue(for: asset)
-            return value > 0 ? PieSlice(label: asset.name, value: value) : nil
-        }
-        if category.isBankCategory {
-            for bank in category.bankAccounts where bank.status != .archived {
-                let total = (bank.currentBalance + bank.totalActiveFDValue).doubleValue
+                let total = bal + fdVal
                 if total > 0 {
-                    slices.append(PieSlice(label: bank.displayTitle, value: total))
+                    assetSlices.append(PieSlice(label: bank.displayTitle, value: total))
                 }
             }
         }
-        return slices.sorted(by: { $0.value > $1.value })
+
+        let unrealizedGL = totalCurrentValue - totalInvested
+        let totalPL = unrealizedGL + totalRealizedPL
+        let xirr = XirrCalculator.calculateXirr(cashFlows: allCashFlows)
+
+        let sortedAssetAlloc = assetSlices.sorted(by: { $0.value > $1.value })
+        let sortedSubAlloc = subCatValues.map { PieSlice(label: $0.key, value: $0.value) }.sorted(by: { $0.value > $1.value })
+        let brokerItems = PortfolioMetrics.brokerAllocation(for: active, isConversionActive: isConversionActive, rate: rate)
+
+        return PreparedCategorySnapshot(
+            rate: rate,
+            isConversionActive: isConversionActive,
+            activeAssets: active,
+            soldOffAssets: soldOff,
+            metricsByAssetID: metricsMap,
+            summaryData: (totalInvested, totalCurrentValue, unrealizedGL, totalRealizedPL, totalPL, xirr, totalLifetimeInvested, totalLifetimeRetrieved, totalLifetimeDividend),
+            assetAllocation: sortedAssetAlloc,
+            subCategoryAllocation: sortedSubAlloc,
+            brokerAllocationItems: brokerItems
+        )
     }
-    
-    private var subCategoryAllocation: [PieSlice] {
-        let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
-        let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
-        let active = activeAssets
-        var subCatValues: [String: Double] = [:]
-        
-        for asset in active {
-            let value = isConversionActive ? PortfolioMetrics.currentValueInINR(for: asset, rate: rate) : PortfolioMetrics.currentValue(for: asset)
-            if value > 0 {
-                let name = asset.subCategory?.name ?? "Unassigned"
-                subCatValues[name, default: 0.0] += value
+
+    private func sortAssets(_ list: [Asset], metricsMap: [PersistentIdentifier: AssetMetricCache]) -> [Asset] {
+        switch sortOption {
+        case .nameAsc:
+            return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .nameDesc:
+            return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedDescending }
+        case .investedDesc:
+            return list.sorted { a, b in
+                let v1 = metricsMap[a.persistentModelID]?.investedValue ?? 0.0
+                let v2 = metricsMap[b.persistentModelID]?.investedValue ?? 0.0
+                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        case .investedAsc:
+            return list.sorted { a, b in
+                let v1 = metricsMap[a.persistentModelID]?.investedValue ?? 0.0
+                let v2 = metricsMap[b.persistentModelID]?.investedValue ?? 0.0
+                return v1 != v2 ? v1 < v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        case .currentValueDesc:
+            return list.sorted { a, b in
+                let v1 = metricsMap[a.persistentModelID]?.currentValue ?? 0.0
+                let v2 = metricsMap[b.persistentModelID]?.currentValue ?? 0.0
+                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        case .gainLossDesc:
+            return list.sorted { a, b in
+                let m1 = metricsMap[a.persistentModelID]
+                let m2 = metricsMap[b.persistentModelID]
+                let v1 = (m1?.currentValue ?? 0.0) - (m1?.investedValue ?? 0.0)
+                let v2 = (m2?.currentValue ?? 0.0) - (m2?.investedValue ?? 0.0)
+                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        case .xirrDesc:
+            return list.sorted { a, b in
+                let v1 = metricsMap[a.persistentModelID]?.xirr ?? -Double.greatestFiniteMagnitude
+                let v2 = metricsMap[b.persistentModelID]?.xirr ?? -Double.greatestFiniteMagnitude
+                return v1 != v2 ? v1 > v2 : a.name.localizedStandardCompare(b.name) == .orderedAscending
             }
         }
-        
-        return subCatValues.map { PieSlice(label: $0.key, value: $0.value) }
-            .sorted(by: { $0.value > $1.value })
     }
-    
-    private var brokerAllocationItems: [PortfolioMetrics.BrokerAllocationItem] {
-        let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
-        let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
-        return PortfolioMetrics.brokerAllocation(for: activeAssets, isConversionActive: isConversionActive, rate: rate)
+
+    private func filteredAssets(from list: [Asset]) -> [Asset] {
+        if searchText.isEmpty { return list }
+        return list.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
     }
-    
-    private var brokerAllocationSlices: [PieSlice] {
-        brokerAllocationItems.map { PieSlice(label: $0.brokerName, value: $0.totalValue) }
+
+    private func groupedSubCategoryList(from sortedActive: [Asset], metricsMap: [PersistentIdentifier: AssetMetricCache]) -> [(subCategory: SubCategory?, assets: [Asset])] {
+        var groups: [(subCategory: SubCategory?, assets: [Asset])] = []
+        let bySubID = Dictionary(grouping: sortedActive, by: { $0.subCategory?.persistentModelID })
+
+        let sortedSubs = category.subCategories.sorted(by: { $0.name.localizedCompare($1.name) == .orderedAscending })
+        for subCat in sortedSubs {
+            if let subCatAssets = bySubID[subCat.persistentModelID], !subCatAssets.isEmpty {
+                groups.append((subCategory: subCat, assets: subCatAssets))
+            }
+        }
+
+        if let unassignedAssets = bySubID[nil], !unassignedAssets.isEmpty {
+            groups.append((subCategory: nil, assets: unassignedAssets))
+        }
+
+        if sortOption == .investedDesc || sortOption == .currentValueDesc {
+            groups.sort { g1, g2 in
+                let v1 = g1.assets.reduce(0.0) { $0 + (metricsMap[$1.persistentModelID]?.currentValue ?? 0.0) }
+                let v2 = g2.assets.reduce(0.0) { $0 + (metricsMap[$1.persistentModelID]?.currentValue ?? 0.0) }
+                return v1 > v2
+            }
+        }
+
+        return groups
     }
-    
+
+    private var allAssets: [Asset] {
+        category.assets
+    }
+
     var body: some View {
-        let data = summaryData
-        let isConversionActive = category.currencyCode != "INR" && category.isConvertToInr
-        let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
+        let snap = cachedSnapshot ?? computePreparedSnapshot()
+        let data = snap.summaryData
+        let isConversionActive = snap.isConversionActive
+        let rate = snap.rate
+        let activeAssets = snap.activeAssets
+        let soldOffAssets = snap.soldOffAssets
+        let sortedFilteredActiveAssets = sortAssets(filteredAssets(from: activeAssets), metricsMap: snap.metricsByAssetID)
+        let sortedFilteredSoldOffAssets = sortAssets(filteredAssets(from: soldOffAssets), metricsMap: snap.metricsByAssetID)
+        let groupedBySubCategory = groupedSubCategoryList(from: sortedFilteredActiveAssets, metricsMap: snap.metricsByAssetID)
+        let assetAllocation = snap.assetAllocation
+        let subCategoryAllocation = snap.subCategoryAllocation
+        let brokerItems = snap.brokerAllocationItems
         
         let convertBinding = Binding<Bool>(
             get: { category.isConvertToInr },
@@ -532,7 +526,6 @@ struct CategoryDetailView: View {
                 }
                 
                 // Broker Allocation Pie Chart / Table (with Drilldown)
-                let brokerItems = brokerAllocationItems
                 if !brokerItems.isEmpty && !category.isBankCategory {
                     AllocationChartOrTableCard(
                         title: "Broker Allocation",
@@ -549,7 +542,7 @@ struct CategoryDetailView: View {
                     .padding(.horizontal)
                 }
                 
-                if !allAssets.flatMap({ $0.transactions }).isEmpty {
+                if allAssets.contains(where: { !$0.transactions.isEmpty }) {
                     TimelineChartView(assets: allAssets, currencyCode: isConversionActive ? "INR" : category.currencyCode)
                 }
                 
@@ -669,7 +662,7 @@ struct CategoryDetailView: View {
                             }
                         }
                     } else {
-                        ForEach(assetsBySubCategory, id: \.subCategory?.persistentModelID) { group in
+                        ForEach(groupedBySubCategory, id: \.subCategory?.persistentModelID) { group in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     Text(group.subCategory?.name ?? "Unassigned")
@@ -679,7 +672,7 @@ struct CategoryDetailView: View {
                                     
                                     Spacer()
                                     
-                                    let groupValue = group.assets.reduce(0.0) { $0 + (isConversionActive ? PortfolioMetrics.currentValueInINR(for: $1, rate: rate) : PortfolioMetrics.currentValue(for: $1)) }
+                                    let groupValue = group.assets.reduce(0.0) { $0 + (snap.metricsByAssetID[$1.persistentModelID]?.currentValue ?? 0.0) }
                                     let activeCode = isConversionActive ? "INR" : category.currencyCode
                                     let activeSymbol = activeCode == "INR" ? "₹" : (activeCode == "USD" ? "$" : "\(activeCode) ")
                                     Text("\(activeSymbol)\(groupValue.formattedCompact(currencyCode: activeCode))")
@@ -874,6 +867,9 @@ struct CategoryDetailView: View {
         }
         .sheet(isPresented: $showCmpConfigSheet) {
             CategoryCmpConfigSheet(category: category)
+        }
+        .task(id: snapshotKey) {
+            cachedSnapshot = computePreparedSnapshot()
         }
         .alert("CMP Auto Update", isPresented: $showConfigureCmpFirstAlert) {
             Button("Configure Now") {

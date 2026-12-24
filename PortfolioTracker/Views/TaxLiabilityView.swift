@@ -18,15 +18,27 @@ struct TaxLiabilityView: View {
     @State private var selectedTab = 0 // 0 = Unrealized (Est. Future Tax), 1 = Realized (Current FY Tax)
     @State private var assetToOverride: Asset? = nil // For quick tax settings override
     @State private var expandedAssets: Set<PersistentIdentifier> = []
-    
-    // Group all tax metrics across all assets
-    private var taxData: (
+    @State private var cachedTaxData: TaxSummaryData? = nil
+
+    private typealias TaxSummaryData = (
         unrealizedTax: Double, unrealizedSTCGTax: Double, unrealizedLTCGTax: Double, unrealizedSlabTax: Double,
         unrealizedSTCGGain: Double, unrealizedLTCGGain: Double, unrealizedSlabGain: Double,
         realizedTax: Double, realizedSTCGTax: Double, realizedLTCGTax: Double, realizedSlabTax: Double,
         realizedSTCGGain: Double, realizedLTCGGain: Double, realizedSlabGain: Double,
         assetTaxDetails: [AssetTaxDetail]
-    ) {
+    )
+
+    private var taxComputationKey: String {
+        let slabRate = users.first?.taxSlabRate ?? 0.30
+        let assetSig = allAssets.map { a in
+            "\(a.persistentModelID)-\(a.transactions.count)-\(a.currentPrice)-\(a.taxAssetType.rawValue)-\(a.taxCountry.rawValue)-\(a.category?.ltcgThresholdMonths ?? 12)"
+        }.joined(separator: "|")
+        let currencySig = currencies.map { "\($0.code):\($0.exchangeRate)" }.joined(separator: ",")
+        return "\(slabRate)#\(currencySig)#\(assetSig)"
+    }
+    
+    // Group all tax metrics across all assets
+    private func computeTaxData() -> TaxSummaryData {
         var uTax = 0.0, uSTTax = 0.0, uLTTax = 0.0, uSlabTax = 0.0
         var uSTGain = 0.0, uLTGain = 0.0, uSlabGain = 0.0
         
@@ -76,7 +88,7 @@ struct TaxLiabilityView: View {
     }
     
     var body: some View {
-        let data = taxData
+        let data = cachedTaxData ?? computeTaxData()
         
         VStack(spacing: 0) {
             // Top Tab Switcher
@@ -137,6 +149,9 @@ struct TaxLiabilityView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $assetToOverride) { asset in
             AssetTaxOverrideSheet(asset: asset)
+        }
+        .task(id: taxComputationKey) {
+            cachedTaxData = computeTaxData()
         }
     }
     

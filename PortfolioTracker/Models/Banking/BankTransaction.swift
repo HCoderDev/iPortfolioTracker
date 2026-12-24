@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class BankTransaction {
+    #Index<BankTransaction>([\.id], [\.transactionDate], [\.idempotencyKey], [\.transferGroupId], [\.linkedExpenseId], [\.linkedCreditCardTransactionId])
     var id: UUID = UUID()
     var transactionDate: Date = Date()
     var transactionTypeRaw: String = BankTransactionType.deposit.rawValue

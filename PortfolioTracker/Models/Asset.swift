@@ -62,6 +62,7 @@ enum HoldingType: String, CaseIterable, Identifiable, Codable {
 
 @Model
 final class Asset {
+    #Index<Asset>([\.name], [\.holdingTypeRaw])
     var name: String
     var currentPrice: Double
     var category: Category?

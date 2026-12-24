@@ -12,8 +12,6 @@ struct AssetReminderFormSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     
-    @Query(sort: \Asset.name) private var allAssets: [Asset]
-    
     // In edit mode, this reminder will be populated
     let reminder: AssetReminder?
     
@@ -56,12 +54,7 @@ struct AssetReminderFormSheet: View {
                                 .fontWeight(.semibold)
                         }
                     } else {
-                        Picker("Select Asset", selection: $selectedAsset) {
-                            Text("Choose an Asset").tag(nil as Asset?)
-                            ForEach(allAssets) { asset in
-                                Text(asset.name).tag(asset as Asset?)
-                            }
-                        }
+                        ReminderAssetPickerRow(selectedAsset: $selectedAsset)
                     }
                 }
                 
@@ -124,6 +117,20 @@ struct AssetReminderFormSheet: View {
         }
         
         try? modelContext.save()
+    }
+}
+
+private struct ReminderAssetPickerRow: View {
+    @Query(sort: \Asset.name) private var allAssets: [Asset]
+    @Binding var selectedAsset: Asset?
+
+    var body: some View {
+        Picker("Select Asset", selection: $selectedAsset) {
+            Text("Choose an Asset").tag(nil as Asset?)
+            ForEach(allAssets) { asset in
+                Text(asset.name).tag(asset as Asset?)
+            }
+        }
     }
 }
 

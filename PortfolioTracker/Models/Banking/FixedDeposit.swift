@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class FixedDeposit {
+    #Index<FixedDeposit>([\.id], [\.maturityDate], [\.statusRaw], [\.parentFDId])
     var id: UUID = UUID()
     var fdName: String = ""
     var fdNumber: String? = nil

@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class Currency {
+    #Index<Currency>([\.code])
     var code: String
     var exchangeRate: Double
     var isDefault: Bool

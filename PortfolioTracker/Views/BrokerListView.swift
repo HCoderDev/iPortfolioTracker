@@ -105,9 +105,9 @@ struct BrokerListView: View {
     }
     
     private func deleteBroker(_ broker: Broker) {
-        let txDescriptor = FetchDescriptor<AssetTransaction>()
-        if let allTransactions = try? modelContext.fetch(txDescriptor) {
-            for transaction in allTransactions where transaction.broker?.persistentModelID == broker.persistentModelID {
+        let txDescriptor = FetchDescriptor<AssetTransaction>(predicate: #Predicate { $0.broker != nil })
+        if let brokerTransactions = try? modelContext.fetch(txDescriptor) {
+            for transaction in brokerTransactions where transaction.broker?.persistentModelID == broker.persistentModelID {
                 transaction.broker = nil
             }
         }

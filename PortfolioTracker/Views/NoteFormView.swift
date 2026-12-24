@@ -10,8 +10,6 @@ struct AssetNoteFormSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     
-    @Query(sort: \Asset.name) private var allAssets: [Asset]
-    
     let defaultAsset: Asset?
     
     @State private var selectedAsset: Asset?
@@ -44,13 +42,7 @@ struct AssetNoteFormSheet: View {
                                 .fontWeight(.semibold)
                         }
                     } else {
-                        Picker("Select Asset", selection: $selectedAsset) {
-                            Text("Select an asset...").tag(nil as Asset?)
-                            ForEach(allAssets) { asset in
-                                Text(asset.name).tag(asset as Asset?)
-                            }
-                        }
-                        .pickerStyle(.menu)
+                        NoteAssetPickerRow(selectedAsset: $selectedAsset)
                     }
                 }
                 
@@ -77,7 +69,7 @@ struct AssetNoteFormSheet: View {
             }
             .onAppear {
                 if selectedAsset == nil {
-                    selectedAsset = defaultAsset ?? allAssets.first
+                    selectedAsset = defaultAsset
                 }
             }
         }
@@ -93,6 +85,26 @@ struct AssetNoteFormSheet: View {
         )
         modelContext.insert(note)
         dismiss()
+    }
+}
+
+private struct NoteAssetPickerRow: View {
+    @Query(sort: \Asset.name) private var allAssets: [Asset]
+    @Binding var selectedAsset: Asset?
+
+    var body: some View {
+        Picker("Select Asset", selection: $selectedAsset) {
+            Text("Select an asset...").tag(nil as Asset?)
+            ForEach(allAssets) { asset in
+                Text(asset.name).tag(asset as Asset?)
+            }
+        }
+        .pickerStyle(.menu)
+        .onAppear {
+            if selectedAsset == nil {
+                selectedAsset = allAssets.first
+            }
+        }
     }
 }
 

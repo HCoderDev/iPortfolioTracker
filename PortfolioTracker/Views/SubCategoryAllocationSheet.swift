@@ -73,26 +73,32 @@ struct SubCategoryAllocationSheet: View {
     
     private var subCategoryGroups: [SubCategoryAllocationGroup] {
         guard let cat = activeCategory else { return [] }
-        let totalCatVal = categoryTotalValueInINR
+        let assets = categoryAssets
         let rate = categoryExchangeRate
+        var valueByAssetID: [PersistentIdentifier: Double] = [:]
+        var totalCatVal = 0.0
+        for asset in assets {
+            let val = PortfolioMetrics.currentValueInINR(for: asset, rate: rate)
+            valueByAssetID[asset.persistentModelID] = val
+            totalCatVal += val
+        }
+
+        let assetsBySubCatID = Dictionary(grouping: assets, by: { $0.subCategory?.persistentModelID })
         var groups: [SubCategoryAllocationGroup] = []
-        
+
         // Dynamic subcategories associated with this category
         let sortedSubs = cat.subCategories.sorted(by: { $0.name.localizedCompare($1.name) == .orderedAscending })
-        
+
         for subCat in sortedSubs {
-            let assetsInSub = categoryAssets.filter { $0.subCategory?.persistentModelID == subCat.persistentModelID }
-            var subValINR = 0.0
-            for asset in assetsInSub {
-                subValINR += PortfolioMetrics.currentValueInINR(for: asset, rate: rate)
-            }
-            
+            let assetsInSub = assetsBySubCatID[subCat.persistentModelID] ?? []
+            let subValINR = assetsInSub.reduce(0.0) { $0 + (valueByAssetID[$1.persistentModelID] ?? 0.0) }
+
             let actualPct = totalCatVal > 0 ? (subValINR / totalCatVal) * 100.0 : 0.0
             let targetPct = subCat.targetAllocationPercent
             let driftPct = actualPct - targetPct
             let targetValINR = totalCatVal * (targetPct / 100.0)
             let driftAmtINR = subValINR - targetValINR
-            
+
             groups.append(SubCategoryAllocationGroup(
                 id: subCat.persistentModelID,
                 subCategory: subCat,
@@ -105,14 +111,11 @@ struct SubCategoryAllocationSheet: View {
                 driftAmountINR: driftAmtINR
             ))
         }
-        
+
         // Unassigned assets
-        let unassigned = categoryAssets.filter { $0.subCategory == nil }
+        let unassigned = assetsBySubCatID[nil] ?? []
         if !unassigned.isEmpty {
-            var unassignedValINR = 0.0
-            for asset in unassigned {
-                unassignedValINR += PortfolioMetrics.currentValueInINR(for: asset, rate: rate)
-            }
+            let unassignedValINR = unassigned.reduce(0.0) { $0 + (valueByAssetID[$1.persistentModelID] ?? 0.0) }
             let actualPct = totalCatVal > 0 ? (unassignedValINR / totalCatVal) * 100.0 : 0.0
             let targetPct = 0.0
             let driftPct = actualPct - targetPct

@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class FDMaturityInstruction {
+    #Index<FDMaturityInstruction>([\.idempotencyKey])
     var id: UUID = UUID()
     var fixedDeposit: FixedDeposit?
     var instructionTypeRaw: String = FDMaturityInstructionType.closeFD.rawValue

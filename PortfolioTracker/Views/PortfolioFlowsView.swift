@@ -27,19 +27,38 @@ struct PortfolioFlowsView: View {
     @State private var customEndDate: Date = Date()
     @State private var displayInINR: Bool = true
     
+    private static let monthSymbolsList: [String] = DateFormatter().monthSymbols
+    private static let shortMonthSymbolsList: [String] = DateFormatter().shortMonthSymbols
+
     private func transactionRate(for tx: AssetTransaction) -> Double {
+        var dummy: [PersistentIdentifier: Double] = [:]
+        return transactionRate(for: tx, categoryRateCache: &dummy)
+    }
+
+    private func transactionRate(for tx: AssetTransaction, categoryRateCache: inout [PersistentIdentifier: Double]) -> Double {
         guard displayInINR else { return 1.0 }
         guard let cat = tx.asset?.category else { return 1.0 }
         if cat.currencyCode == "INR" { return 1.0 }
         if let txRate = tx.inrExchangeRate { return txRate }
-        return PortfolioMetrics.currentInrExchangeRate(for: cat, currencies: currencies)
+        let catID = cat.persistentModelID
+        if let cached = categoryRateCache[catID] { return cached }
+        let resolved = PortfolioMetrics.currentInrExchangeRate(for: cat, currencies: currencies)
+        categoryRateCache[catID] = resolved
+        return resolved
     }
     
     private var startingYear: Int {
-        let txYears = transactions
-            .filter { $0.asset?.holdingType.isNonUnitized == false }
-            .map { Calendar.current.component(.year, from: $0.date) }
-        return txYears.min() ?? Calendar.current.component(.year, from: Date())
+        let calendar = Calendar.current
+        var minYear: Int?
+        for tx in transactions where tx.asset?.holdingType.isNonUnitized == false {
+            let y = calendar.component(.year, from: tx.date)
+            if let currentMin = minYear {
+                if y < currentMin { minYear = y }
+            } else {
+                minYear = y
+            }
+        }
+        return minYear ?? calendar.component(.year, from: Date())
     }
     
     private var currentYear: Int {
@@ -51,12 +70,12 @@ struct PortfolioFlowsView: View {
     
     // Available years based on transactions, fallback to recent years
     var availableYears: [Int] {
-        let txYears = transactions
-            .filter { $0.asset?.holdingType.isNonUnitized == false }
-            .map { Calendar.current.component(.year, from: $0.date) }
-        let currentYear = Calendar.current.component(.year, from: Date())
-        var uniqueYears = Set(txYears)
-        uniqueYears.insert(currentYear)
+        let calendar = Calendar.current
+        let currentYear = calendar.component(.year, from: Date())
+        var uniqueYears: Set<Int> = [currentYear]
+        for tx in transactions where tx.asset?.holdingType.isNonUnitized == false {
+            uniqueYears.insert(calendar.component(.year, from: tx.date))
+        }
         return uniqueYears.sorted(by: >)
     }
     
@@ -65,8 +84,7 @@ struct PortfolioFlowsView: View {
     }
     
     func monthName(for number: Int) -> String {
-        let formatter = DateFormatter()
-        return formatter.monthSymbols[number - 1]
+        Self.monthSymbolsList[number - 1]
     }
     
     private var unclassifiedSellTransactions: [AssetTransaction] {
@@ -173,139 +191,150 @@ struct PortfolioFlowsView: View {
     private let scrollCellWidth: CGFloat = 65
     
     private func monthAbbrev(_ month: Int) -> String {
-        let formatter = DateFormatter()
-        return formatter.shortMonthSymbols[month - 1]
+        Self.shortMonthSymbolsList[month - 1]
     }
     
     private var lifetimeFlowsData: [LifetimeFlowRow] {
         let calendar = Calendar.current
-        var rows: [LifetimeFlowRow] = []
-        let start = startingYear
-        let end = currentYear
-        let yearsRange = Array(start...end)
-        
-        for category in categories {
-            var categoryYearlyNet: [Int: Double] = [:]
-            var categoryYearlyRebalanced: [Int: Double] = [:]
-            var categoryYearlyCounts: [Int: (buy: Int, sell: Int, rebal: Int)] = [:]
-            var assetRows: [LifetimeAssetFlowRow] = []
-            
-            let categoryTx = transactions.filter { tx in
-                tx.asset?.category?.persistentModelID == category.persistentModelID &&
-                tx.asset?.holdingType.isNonUnitized == false
+        var rateCache: [PersistentIdentifier: Double] = [:]
+
+        // Single-pass grouping: category -> asset -> year stats
+        var catTxByCatID: [PersistentIdentifier: [AssetTransaction]] = [:]
+        var minYear: Int?
+        for tx in transactions {
+            guard let asset = tx.asset,
+                  asset.holdingType.isNonUnitized == false,
+                  let catID = asset.category?.persistentModelID else { continue }
+            catTxByCatID[catID, default: []].append(tx)
+            let y = calendar.component(.year, from: tx.date)
+            if let currentMin = minYear {
+                if y < currentMin { minYear = y }
+            } else {
+                minYear = y
             }
-            
-            let assetsInCat = Dictionary(grouping: categoryTx.compactMap { $0.asset }, by: { $0.persistentModelID }).values.compactMap { $0.first }
-            for asset in assetsInCat.sorted(by: { $0.name < $1.name }) {
+        }
+        let start = minYear ?? currentYear
+        let end = currentYear
+        let yearsRange = start <= end ? Array(start...end) : [currentYear]
+
+        var rows: [LifetimeFlowRow] = []
+        for category in categories {
+            guard let categoryTx = catTxByCatID[category.persistentModelID], !categoryTx.isEmpty else { continue }
+
+            var categoryYearlyInvested: [Int: Double] = [:]
+            var categoryYearlyRebalanced: [Int: Double] = [:]
+            var categoryYearlyWithdrawn: [Int: Double] = [:]
+            var categoryYearlyCounts: [Int: (buy: Int, sell: Int, rebal: Int)] = [:]
+            var catOverallBuys = 0.0
+            var catOverallCashedOut = 0.0
+            var catOverallRebalanced = 0.0
+            var catTotalBuyCount = 0
+            var catTotalSellCount = 0
+            var catTotalRebalCount = 0
+
+            // Per-asset buckets built in one scan over categoryTx
+            var assetsByID: [PersistentIdentifier: Asset] = [:]
+            var assetYearlyBuckets: [PersistentIdentifier: [Int: (invested: Double, rebalanced: Double, withdrawn: Double, buy: Int, sell: Int, rebal: Int)]] = [:]
+            var assetTotals: [PersistentIdentifier: (buys: Double, cashedOut: Double, rebalAmt: Double, buy: Int, sell: Int, rebal: Int)] = [:]
+
+            for tx in categoryTx {
+                guard let asset = tx.asset else { continue }
+                let assetID = asset.persistentModelID
+                assetsByID[assetID] = asset
+                let year = calendar.component(.year, from: tx.date)
+                let amount = tx.units * tx.pricePerUnit * transactionRate(for: tx, categoryRateCache: &rateCache)
+
+                var bucket = assetYearlyBuckets[assetID]?[year] ?? (0, 0, 0, 0, 0, 0)
+                var tot = assetTotals[assetID] ?? (0, 0, 0, 0, 0, 0)
+                var catCounts = categoryYearlyCounts[year] ?? (0, 0, 0)
+
+                if tx.type == .buy {
+                    bucket.invested += amount
+                    bucket.buy += 1
+                    tot.buys += amount
+                    tot.buy += 1
+                    categoryYearlyInvested[year, default: 0.0] += amount
+                    catCounts.buy += 1
+                    catOverallBuys += amount
+                    catTotalBuyCount += 1
+                } else if tx.type == .sell {
+                    bucket.sell += 1
+                    tot.sell += 1
+                    catCounts.sell += 1
+                    catTotalSellCount += 1
+                    if tx.isCapitalReinvested {
+                        bucket.rebalanced += amount
+                        bucket.rebal += 1
+                        tot.rebalAmt += amount
+                        tot.rebal += 1
+                        categoryYearlyRebalanced[year, default: 0.0] += amount
+                        catCounts.rebal += 1
+                        catOverallRebalanced += amount
+                        catTotalRebalCount += 1
+                    } else {
+                        bucket.withdrawn += amount
+                        tot.cashedOut += amount
+                        categoryYearlyWithdrawn[year, default: 0.0] += amount
+                        catOverallCashedOut += amount
+                    }
+                }
+
+                assetYearlyBuckets[assetID, default: [:]][year] = bucket
+                assetTotals[assetID] = tot
+                categoryYearlyCounts[year] = catCounts
+            }
+
+            var assetRows: [LifetimeAssetFlowRow] = []
+            for asset in assetsByID.values.sorted(by: { $0.name < $1.name }) {
+                let assetID = asset.persistentModelID
+                let buckets = assetYearlyBuckets[assetID] ?? [:]
+                let tot = assetTotals[assetID] ?? (0, 0, 0, 0, 0, 0)
+
                 var assetYearlyNet: [Int: Double] = [:]
                 var assetYearlyRebalanced: [Int: Double] = [:]
                 var assetYearlyCounts: [Int: (buy: Int, sell: Int, rebal: Int)] = [:]
-                let assetTx = categoryTx.filter { $0.asset?.persistentModelID == asset.persistentModelID }
-                
-                var assetTotalBuyCount = 0
-                var assetTotalSellCount = 0
-                var assetTotalRebalCount = 0
-                var assetOverallRebalanced = 0.0
-                
                 for year in yearsRange {
-                    let yearTx = assetTx.filter { calendar.component(.year, from: $0.date) == year }
-                    var invested = 0.0
-                    var rebalanced = 0.0
-                    var withdrawn = 0.0
-                    var buyCount = 0
-                    var sellCount = 0
-                    var rebalCount = 0
-                    
-                    for tx in yearTx {
-                        let amount = tx.units * tx.pricePerUnit * transactionRate(for: tx)
-                        if tx.type == TransactionType.buy {
-                            invested += amount
-                            buyCount += 1
-                        } else if tx.type == TransactionType.sell {
-                            sellCount += 1
-                            if tx.isCapitalReinvested {
-                                rebalanced += amount
-                                rebalCount += 1
-                            } else {
-                                withdrawn += amount
-                            }
-                        }
-                    }
-                    let newInvested = max(0.0, invested - rebalanced)
-                    assetYearlyNet[year] = newInvested - withdrawn
-                    assetYearlyRebalanced[year] = rebalanced
-                    assetYearlyCounts[year] = (buyCount, sellCount, rebalCount)
-                    assetTotalBuyCount += buyCount
-                    assetTotalSellCount += sellCount
-                    assetTotalRebalCount += rebalCount
-                    assetOverallRebalanced += rebalanced
+                    let b = buckets[year] ?? (0, 0, 0, 0, 0, 0)
+                    let newInv = max(0.0, b.invested - b.rebalanced)
+                    assetYearlyNet[year] = newInv - b.withdrawn
+                    assetYearlyRebalanced[year] = b.rebalanced
+                    assetYearlyCounts[year] = (b.buy, b.sell, b.rebal)
                 }
-                
-                let assetOverallBuys = assetTx.filter { $0.type == .buy }.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
-                let assetOverallCashedOut = assetTx.filter { $0.type == .sell && !$0.isCapitalReinvested }.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
-                let assetOverallNewInvested = max(0.0, assetOverallBuys - assetOverallRebalanced)
-                let assetOverallNet = assetOverallNewInvested - assetOverallCashedOut
-                
-                if assetOverallNet != 0 || (assetTotalBuyCount + assetTotalSellCount) > 0 {
+
+                let overallNewInv = max(0.0, tot.buys - tot.rebalAmt)
+                let overallNet = overallNewInv - tot.cashedOut
+                if overallNet != 0 || (tot.buy + tot.sell) > 0 {
                     assetRows.append(LifetimeAssetFlowRow(
-                        id: "\(asset.persistentModelID)",
+                        id: "\(assetID)",
                         name: asset.name,
                         yearlyNetFlows: assetYearlyNet,
                         yearlyRebalanced: assetYearlyRebalanced,
                         yearlyTradeCounts: assetYearlyCounts,
-                        overallNetFlow: assetOverallNet,
-                        overallRebalanced: assetOverallRebalanced,
-                        overallBuyCount: assetTotalBuyCount,
-                        overallSellCount: assetTotalSellCount,
-                        overallRebalCount: assetTotalRebalCount
+                        overallNetFlow: overallNet,
+                        overallRebalanced: tot.rebalAmt,
+                        overallBuyCount: tot.buy,
+                        overallSellCount: tot.sell,
+                        overallRebalCount: tot.rebal
                     ))
                 }
             }
-            
-            var catTotalBuyCount = 0
-            var catTotalSellCount = 0
-            var catTotalRebalCount = 0
-            var catOverallRebalanced = 0.0
-            
+
+            var categoryYearlyNet: [Int: Double] = [:]
             for year in yearsRange {
-                let yearTx = categoryTx.filter { calendar.component(.year, from: $0.date) == year }
-                var invested = 0.0
-                var rebalanced = 0.0
-                var withdrawn = 0.0
-                var buyCount = 0
-                var sellCount = 0
-                var rebalCount = 0
-                
-                for tx in yearTx {
-                    let amount = tx.units * tx.pricePerUnit * transactionRate(for: tx)
-                    if tx.type == .buy {
-                        invested += amount
-                        buyCount += 1
-                    } else if tx.type == .sell {
-                        sellCount += 1
-                        if tx.isCapitalReinvested {
-                            rebalanced += amount
-                            rebalCount += 1
-                        } else {
-                            withdrawn += amount
-                        }
-                    }
+                let inv = categoryYearlyInvested[year] ?? 0.0
+                let reb = categoryYearlyRebalanced[year] ?? 0.0
+                let wdr = categoryYearlyWithdrawn[year] ?? 0.0
+                categoryYearlyNet[year] = max(0.0, inv - reb) - wdr
+                if categoryYearlyCounts[year] == nil {
+                    categoryYearlyCounts[year] = (0, 0, 0)
                 }
-                let newInvested = max(0.0, invested - rebalanced)
-                categoryYearlyNet[year] = newInvested - withdrawn
-                categoryYearlyRebalanced[year] = rebalanced
-                categoryYearlyCounts[year] = (buyCount, sellCount, rebalCount)
-                catTotalBuyCount += buyCount
-                catTotalSellCount += sellCount
-                catTotalRebalCount += rebalCount
-                catOverallRebalanced += rebalanced
+                if categoryYearlyRebalanced[year] == nil {
+                    categoryYearlyRebalanced[year] = 0.0
+                }
             }
-            
-            let catOverallBuys = categoryTx.filter { $0.type == .buy }.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
-            let catOverallCashedOut = categoryTx.filter { $0.type == .sell && !$0.isCapitalReinvested }.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
+
             let catOverallNewInvested = max(0.0, catOverallBuys - catOverallRebalanced)
             let categoryOverallNet = catOverallNewInvested - catOverallCashedOut
-            
             if categoryOverallNet != 0 || !assetRows.isEmpty || (catTotalBuyCount + catTotalSellCount) > 0 {
                 rows.append(LifetimeFlowRow(
                     id: category.persistentModelID,
@@ -323,60 +352,99 @@ struct PortfolioFlowsView: View {
                 ))
             }
         }
-        
         return rows
     }
     
     private var yearlyFlowsData: [YearlyFlowRow] {
         let calendar = Calendar.current
+        var rateCache: [PersistentIdentifier: Double] = [:]
+
+        var yearTxByCatID: [PersistentIdentifier: [AssetTransaction]] = [:]
+        for tx in transactions {
+            guard calendar.component(.year, from: tx.date) == selectedYear,
+                  let asset = tx.asset,
+                  asset.holdingType.isNonUnitized == false,
+                  let catID = asset.category?.persistentModelID else { continue }
+            yearTxByCatID[catID, default: []].append(tx)
+        }
+
         var rows: [YearlyFlowRow] = []
-        
         for category in categories {
-            var categoryMonthly: [Int: Double] = [:]
+            guard let yearTx = yearTxByCatID[category.persistentModelID], !yearTx.isEmpty else { continue }
+
+            var categoryMonthlyBuy: [Int: Double] = [:]
             var categoryMonthlyRebalanced: [Int: Double] = [:]
             var categoryMonthlyCounts: [Int: (buy: Int, sell: Int, rebal: Int)] = [:]
-            var assetRows: [YearlyAssetFlowRow] = []
-            
-            let yearTx = transactions.filter { tx in
-                calendar.component(.year, from: tx.date) == selectedYear &&
-                tx.asset?.category?.persistentModelID == category.persistentModelID &&
-                tx.asset?.holdingType.isNonUnitized == false
+            var catYearBuy = 0
+            var catYearSell = 0
+            var catYearRebal = 0
+
+            var assetsByID: [PersistentIdentifier: Asset] = [:]
+            var assetMonthlyBuckets: [PersistentIdentifier: [Int: (buyAmt: Double, rebalAmt: Double, buy: Int, sell: Int, rebal: Int)]] = [:]
+
+            for tx in yearTx {
+                guard let asset = tx.asset else { continue }
+                let assetID = asset.persistentModelID
+                assetsByID[assetID] = asset
+                let month = calendar.component(.month, from: tx.date)
+                let amount = tx.units * tx.pricePerUnit * transactionRate(for: tx, categoryRateCache: &rateCache)
+
+                var bucket = assetMonthlyBuckets[assetID]?[month] ?? (0, 0, 0, 0, 0)
+                var catCounts = categoryMonthlyCounts[month] ?? (0, 0, 0)
+
+                if tx.type == .buy {
+                    bucket.buyAmt += amount
+                    bucket.buy += 1
+                    categoryMonthlyBuy[month, default: 0.0] += amount
+                    catCounts.buy += 1
+                    catYearBuy += 1
+                } else if tx.type == .sell {
+                    bucket.sell += 1
+                    catCounts.sell += 1
+                    catYearSell += 1
+                    if tx.isCapitalReinvested {
+                        bucket.rebalAmt += amount
+                        bucket.rebal += 1
+                        categoryMonthlyRebalanced[month, default: 0.0] += amount
+                        catCounts.rebal += 1
+                        catYearRebal += 1
+                    }
+                }
+
+                assetMonthlyBuckets[assetID, default: [:]][month] = bucket
+                categoryMonthlyCounts[month] = catCounts
             }
-            
-            let assetsInCat = Dictionary(grouping: yearTx.compactMap { $0.asset }, by: { $0.persistentModelID }).values.compactMap { $0.first }
-            for asset in assetsInCat.sorted(by: { $0.name < $1.name }) {
+
+            var assetRows: [YearlyAssetFlowRow] = []
+            for asset in assetsByID.values.sorted(by: { $0.name < $1.name }) {
+                let assetID = asset.persistentModelID
+                let buckets = assetMonthlyBuckets[assetID] ?? [:]
+
                 var assetMonthly: [Int: Double] = [:]
                 var assetMonthlyRebalanced: [Int: Double] = [:]
                 var assetMonthlyCounts: [Int: (buy: Int, sell: Int, rebal: Int)] = [:]
-                let assetTx = yearTx.filter { $0.asset?.persistentModelID == asset.persistentModelID }
-                
                 var assetYearBuy = 0
                 var assetYearSell = 0
                 var assetYearRebal = 0
-                
+                var assetTotal = 0.0
+                var assetRebalTotal = 0.0
+
                 for month in 1...12 {
-                    let monthBuys = assetTx.filter { calendar.component(.month, from: $0.date) == month && $0.type == .buy }
-                    let monthSells = assetTx.filter { calendar.component(.month, from: $0.date) == month && $0.type == .sell }
-                    let monthRebalSells = monthSells.filter { $0.isCapitalReinvested }
-                    
-                    let buyAmount = monthBuys.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
-                    let rebalAmount = monthRebalSells.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
-                    let newInflow = max(0.0, buyAmount - rebalAmount)
-                    
+                    let b = buckets[month] ?? (0, 0, 0, 0, 0)
+                    let newInflow = max(0.0, b.buyAmt - b.rebalAmt)
                     assetMonthly[month] = newInflow
-                    assetMonthlyRebalanced[month] = rebalAmount
-                    assetMonthlyCounts[month] = (monthBuys.count, monthSells.count, monthRebalSells.count)
-                    
-                    assetYearBuy += monthBuys.count
-                    assetYearSell += monthSells.count
-                    assetYearRebal += monthRebalSells.count
+                    assetMonthlyRebalanced[month] = b.rebalAmt
+                    assetMonthlyCounts[month] = (b.buy, b.sell, b.rebal)
+                    assetTotal += newInflow
+                    assetRebalTotal += b.rebalAmt
+                    assetYearBuy += b.buy
+                    assetYearSell += b.sell
+                    assetYearRebal += b.rebal
                 }
-                
-                let assetTotal = assetMonthly.values.reduce(0.0, +)
-                let assetRebalTotal = assetMonthlyRebalanced.values.reduce(0.0, +)
+
                 if assetTotal > 0 || assetRebalTotal > 0 || (assetYearBuy + assetYearSell) > 0 {
                     assetRows.append(YearlyAssetFlowRow(
-                        id: "\(asset.persistentModelID)",
+                        id: "\(assetID)",
                         name: asset.name,
                         monthlyInflows: assetMonthly,
                         monthlyRebalanced: assetMonthlyRebalanced,
@@ -389,31 +457,23 @@ struct PortfolioFlowsView: View {
                     ))
                 }
             }
-            
-            var catYearBuy = 0
-            var catYearSell = 0
-            var catYearRebal = 0
-            
+
+            var categoryMonthly: [Int: Double] = [:]
+            var categoryTotal = 0.0
+            var categoryRebalTotal = 0.0
             for month in 1...12 {
-                let monthBuys = yearTx.filter { calendar.component(.month, from: $0.date) == month && $0.type == .buy }
-                let monthSells = yearTx.filter { calendar.component(.month, from: $0.date) == month && $0.type == .sell }
-                let monthRebalSells = monthSells.filter { $0.isCapitalReinvested }
-                
-                let buyAmount = monthBuys.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
-                let rebalAmount = monthRebalSells.reduce(0.0) { $0 + ($1.units * $1.pricePerUnit * transactionRate(for: $1)) }
-                let newInflow = max(0.0, buyAmount - rebalAmount)
-                
+                let buyAmt = categoryMonthlyBuy[month] ?? 0.0
+                let rebAmt = categoryMonthlyRebalanced[month] ?? 0.0
+                let newInflow = max(0.0, buyAmt - rebAmt)
                 categoryMonthly[month] = newInflow
-                categoryMonthlyRebalanced[month] = rebalAmount
-                categoryMonthlyCounts[month] = (monthBuys.count, monthSells.count, monthRebalSells.count)
-                
-                catYearBuy += monthBuys.count
-                catYearSell += monthSells.count
-                catYearRebal += monthRebalSells.count
+                categoryMonthlyRebalanced[month] = rebAmt
+                if categoryMonthlyCounts[month] == nil {
+                    categoryMonthlyCounts[month] = (0, 0, 0)
+                }
+                categoryTotal += newInflow
+                categoryRebalTotal += rebAmt
             }
-            
-            let categoryTotal = categoryMonthly.values.reduce(0.0, +)
-            let categoryRebalTotal = categoryMonthlyRebalanced.values.reduce(0.0, +)
+
             if categoryTotal > 0 || categoryRebalTotal > 0 || !assetRows.isEmpty || (catYearBuy + catYearSell) > 0 {
                 rows.append(YearlyFlowRow(
                     id: category.persistentModelID,
@@ -431,7 +491,6 @@ struct PortfolioFlowsView: View {
                 ))
             }
         }
-        
         return rows
     }
     
@@ -457,34 +516,44 @@ struct PortfolioFlowsView: View {
         var totalSellCount = 0
         var totalRebalancedCount = 0
         var totalDivCount = 0
-        
+        var rateCache: [PersistentIdentifier: Double] = [:]
+
         let calendar = Calendar.current
-        
-        // Filter transactions for chosen period
-        let filteredTransactions = transactions.filter { tx in
-            if tx.asset?.holdingType.isNonUnitized == true {
-                return false
+        let customStart = calendar.startOfDay(for: customStartDate)
+        let customEnd = calendar.date(bySettingHour: 23, minute: 59, second: 59, of: customEndDate) ?? customEndDate
+
+        var filteredTransactionsByCategory: [PersistentIdentifier: [AssetTransaction]] = [:]
+        var unclassifiedCount = 0
+
+        for tx in transactions {
+            guard let asset = tx.asset,
+                  asset.holdingType.isNonUnitized == false,
+                  let catID = asset.category?.persistentModelID else { continue }
+
+            let matches: Bool
+            switch selectedPeriodType {
+            case .lifetime:
+                matches = true
+            case .custom:
+                matches = tx.date >= customStart && tx.date <= customEnd
+            case .yearly:
+                matches = calendar.component(.year, from: tx.date) == selectedYear
+            case .monthly:
+                let y = calendar.component(.year, from: tx.date)
+                let m = calendar.component(.month, from: tx.date)
+                matches = y == selectedYear && m == selectedMonth
             }
-            if selectedPeriodType == .lifetime {
-                return true
-            }
-            if selectedPeriodType == .custom {
-                let startOfDay = calendar.startOfDay(for: customStartDate)
-                let endOfDay = calendar.date(bySettingHour: 23, minute: 59, second: 59, of: customEndDate) ?? customEndDate
-                return tx.date >= startOfDay && tx.date <= endOfDay
-            }
-            let year = calendar.component(.year, from: tx.date)
-            if selectedPeriodType == .yearly {
-                return year == selectedYear
-            } else {
-                let month = calendar.component(.month, from: tx.date)
-                return year == selectedYear && month == selectedMonth
+            guard matches else { continue }
+
+            filteredTransactionsByCategory[catID, default: []].append(tx)
+            if (tx.type == .sell || tx.isSellOrWithdrawal) && tx.type != .dividend && !tx.rawType.uppercased().contains("DIVIDEND") && tx.isReinvested == nil {
+                unclassifiedCount += 1
             }
         }
-        
-        let unclassifiedCount = filteredTransactions.filter { ($0.type == .sell || $0.isSellOrWithdrawal) && $0.type != .dividend && !$0.rawType.uppercased().contains("DIVIDEND") && $0.isReinvested == nil }.count
-        
+
         for category in categories {
+            guard let categoryTx = filteredTransactionsByCategory[category.persistentModelID], !categoryTx.isEmpty else { continue }
+
             var categoryInvested = 0.0
             var categoryRebalanced = 0.0
             var categoryWithdrawn = 0.0
@@ -492,14 +561,19 @@ struct PortfolioFlowsView: View {
             var categorySell = 0
             var categoryRebal = 0
             var categoryDiv = 0
+
+            var assetsByID: [PersistentIdentifier: Asset] = [:]
+            var txByAssetID: [PersistentIdentifier: [AssetTransaction]] = [:]
+            for tx in categoryTx {
+                guard let asset = tx.asset else { continue }
+                let assetID = asset.persistentModelID
+                assetsByID[assetID] = asset
+                txByAssetID[assetID, default: []].append(tx)
+            }
+
             var assetFlows: [FlowItem] = []
-            
-            let categoryTx = filteredTransactions.filter { $0.asset?.category?.persistentModelID == category.persistentModelID }
-            let assetsInCat = Dictionary(grouping: categoryTx.compactMap { $0.asset }, by: { $0.persistentModelID }).values.compactMap { $0.first }
-            
-            for asset in assetsInCat.sorted(by: { $0.name < $1.name }) {
-                let assetTx = categoryTx.filter { $0.asset?.persistentModelID == asset.persistentModelID }
-                
+            for asset in assetsByID.values.sorted(by: { $0.name < $1.name }) {
+                let assetTx = txByAssetID[asset.persistentModelID] ?? []
                 var assetInvested = 0.0
                 var assetRebalanced = 0.0
                 var assetWithdrawn = 0.0
@@ -507,9 +581,9 @@ struct PortfolioFlowsView: View {
                 var assetSell = 0
                 var assetRebal = 0
                 var assetDiv = 0
-                
+
                 for tx in assetTx {
-                    let amount = tx.units * tx.pricePerUnit * transactionRate(for: tx)
+                    let amount = tx.units * tx.pricePerUnit * transactionRate(for: tx, categoryRateCache: &rateCache)
                     switch tx.type {
                     case .buy:
                         assetInvested += amount
@@ -526,10 +600,18 @@ struct PortfolioFlowsView: View {
                         assetDiv += 1
                     }
                 }
-                
+
+                categoryInvested += assetInvested
+                categoryRebalanced += assetRebalanced
+                categoryWithdrawn += assetWithdrawn
+                categoryBuy += assetBuy
+                categorySell += assetSell
+                categoryRebal += assetRebal
+                categoryDiv += assetDiv
+
                 let assetNewInvested = max(0.0, assetInvested - assetRebalanced)
                 let assetNetFlow = assetNewInvested - assetWithdrawn
-                
+
                 if assetInvested > 0 || assetRebalanced > 0 || assetWithdrawn > 0 || (assetBuy + assetSell) > 0 {
                     assetFlows.append(FlowItem(
                         id: "\(asset.persistentModelID)",
@@ -546,29 +628,10 @@ struct PortfolioFlowsView: View {
                     ))
                 }
             }
-            
-            for tx in categoryTx {
-                let amount = tx.units * tx.pricePerUnit * transactionRate(for: tx)
-                switch tx.type {
-                case .buy:
-                    categoryInvested += amount
-                    categoryBuy += 1
-                case .sell:
-                    categorySell += 1
-                    if tx.isCapitalReinvested {
-                        categoryRebalanced += amount
-                        categoryRebal += 1
-                    } else {
-                        categoryWithdrawn += amount
-                    }
-                case .dividend:
-                    categoryDiv += 1
-                }
-            }
-            
+
             let categoryNewInvested = max(0.0, categoryInvested - categoryRebalanced)
             let categoryNetFlow = categoryNewInvested - categoryWithdrawn
-            
+
             if categoryInvested > 0 || categoryRebalanced > 0 || categoryWithdrawn > 0 || !assetFlows.isEmpty || (categoryBuy + categorySell) > 0 {
                 categoryFlows.append(CategoryFlow(
                     id: category.persistentModelID,
@@ -584,7 +647,7 @@ struct PortfolioFlowsView: View {
                     divCount: categoryDiv,
                     assetFlows: assetFlows
                 ))
-                
+
                 totalInvested += categoryInvested
                 totalRebalanced += categoryRebalanced
                 totalWithdrawn += categoryWithdrawn
@@ -594,10 +657,10 @@ struct PortfolioFlowsView: View {
                 totalDivCount += categoryDiv
             }
         }
-        
+
         let totalNewInflow = categoryFlows.reduce(0.0) { $0 + $1.newInvested }
         let totalNetFlow = totalNewInflow - totalWithdrawn
-        
+
         return (
             categoryFlows,
             totalInvested,

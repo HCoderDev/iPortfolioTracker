@@ -13,9 +13,7 @@ struct MarketAssetDetailView: View {
     let asset: Asset
     
     @Query(sort: \Currency.code) private var currencies: [Currency]
-    @Query(sort: \Category.name) private var categories: [Category]
-    @Query private var allAssets: [Asset]
-    @Query private var decisionHelpers: [BuyDecisionHelper]
+    @State private var cachedPortfolioNetWorthINR: Double? = nil
     
     @State private var displayInINR = true
     @State private var showUpdatePriceAlert = false
@@ -187,19 +185,14 @@ struct MarketAssetDetailView: View {
     
     private var categoryTotalValueINR: Double {
         guard let cat = asset.category else { return assetValueINR }
-        let categoryAssets = allAssets.filter { $0.category?.persistentModelID == cat.persistentModelID }
         let rate = PortfolioMetrics.currentInrExchangeRate(for: cat, currencies: currencies)
-        return categoryAssets.reduce(0.0) { sum, a in
+        return cat.assets.reduce(0.0) { sum, a in
             sum + PortfolioMetrics.currentValueInINR(for: a, rate: rate)
         }
     }
     
     private var portfolioTotalNetWorthINR: Double {
-        allAssets.reduce(0.0) { sum, a in
-            guard let cat = a.category else { return sum + PortfolioMetrics.currentValue(for: a) }
-            let rate = PortfolioMetrics.currentInrExchangeRate(for: cat, currencies: currencies)
-            return sum + PortfolioMetrics.currentValueInINR(for: a, rate: rate)
-        }
+        cachedPortfolioNetWorthINR ?? categoryTotalValueINR
     }
     
     private var categoryAllocationPercentage: Double {
@@ -327,7 +320,37 @@ struct MarketAssetDetailView: View {
             }
         }
         .sheet(isPresented: $showEditAssetSheet) {
-            AssetFormSheet(asset: asset, categories: categories)
+            EditAssetFormSheetLoader(asset: asset)
+        }
+        .task(id: "\(asset.persistentModelID)-\(asset.transactions.count)-\(asset.currentPrice)") {
+            let assets = (try? modelContext.fetch(FetchDescriptor<Asset>())) ?? []
+            let rateByCode = Dictionary(uniqueKeysWithValues: currencies.map { ($0.code, $0.exchangeRate) })
+            var catRates: [PersistentIdentifier: Double] = [:]
+            var total = 0.0
+            for a in assets {
+                guard let cat = a.category else {
+                    total += PortfolioMetrics.currentValue(for: a)
+                    continue
+                }
+                let catID = cat.persistentModelID
+                let rate: Double
+                if let cached = catRates[catID] {
+                    rate = cached
+                } else {
+                    let resolved: Double
+                    if cat.currencyCode == "INR" {
+                        resolved = 1.0
+                    } else if let curRate = rateByCode[cat.currencyCode], curRate > 0 {
+                        resolved = curRate
+                    } else {
+                        resolved = cat.lastInrExchangeRate ?? 1.0
+                    }
+                    catRates[catID] = resolved
+                    rate = resolved
+                }
+                total += PortfolioMetrics.currentValueInINR(for: a, rate: rate)
+            }
+            cachedPortfolioNetWorthINR = total
         }
         .confirmationDialog("Delete \(asset.name)?", isPresented: $showDeleteAssetConfirmation, titleVisibility: .visible) {
             Button("Delete Asset", role: .destructive) {
@@ -1201,90 +1224,11 @@ struct MarketAssetDetailView: View {
             }
             
             // 3. Buy Decision Target Bands Card
-            let assetHelper = decisionHelpers.first(where: { $0.asset?.persistentModelID == asset.persistentModelID })
-            if let helper = assetHelper {
-                let rating = helper.currentRating
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Buy Decision Helper")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            HStack(spacing: 6) {
-                                Text("Rating:")
-                                    .font(.subheadline)
-                                HStack(spacing: 4) {
-                                    Image(systemName: rating.icon)
-                                    Text(rating.rawValue)
-                                        .font(.subheadline)
-                                        .fontWeight(.bold)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(rating.color.opacity(0.15))
-                                .foregroundStyle(rating.color)
-                                .clipShape(Capsule())
-                            }
-                        }
-                        Spacer()
-                        Button("Edit Bands") {
-                            decisionHelperToEdit = helper
-                        }
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                    }
-                    
-                    Divider()
-                    
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("TARGET THRESHOLDS (\(helper.activeCurrencyCode))")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
-                        
-                        let symbol = helper.currencySymbol
-                        let cmp = helper.activePrice
-                        HStack(spacing: 6) {
-                            bandTag(label: "Strong Buy ≤", val: helper.strongBuyPrice, symbol: symbol, active: cmp > 0 && cmp <= helper.strongBuyPrice, color: .green)
-                            bandTag(label: "Buy ≤", val: helper.buyPrice, symbol: symbol, active: cmp > helper.strongBuyPrice && cmp <= helper.buyPrice, color: AppTheme.gain)
-                            bandTag(label: "Accumulate ≤", val: helper.accumulatePrice, symbol: symbol, active: cmp > helper.buyPrice && cmp <= helper.accumulatePrice, color: .blue)
-                            bandTag(label: "Hold ≤", val: helper.holdPrice, symbol: symbol, active: cmp > helper.accumulatePrice && cmp <= helper.holdPrice, color: .orange)
-                        }
-                    }
-                }
-                .padding()
-                .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemBackground)))
-                .padding(.horizontal)
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Image(systemName: "cart.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.green)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Buy Decision Target Bands")
-                                .font(.headline)
-                            Text("Set target price thresholds for Strong Buy, Buy, Accumulate, and Hold.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    
-                    Button(action: { showAddDecisionHelperForm = true }) {
-                        Text("Set Decision Target Bands")
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(Color.green)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-                    .padding(.top, 4)
-                }
-                .padding()
-                .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemBackground)))
-                .padding(.horizontal)
-            }
+            MarketAssetBuyDecisionCard(
+                asset: asset,
+                onEdit: { helper in decisionHelperToEdit = helper },
+                onAdd: { showAddDecisionHelperForm = true }
+            )
         }
     }
     
@@ -1767,11 +1711,15 @@ struct MarketAssetDetailView: View {
         }
     }
     
-    private func formattedVal(_ num: Double) -> String {
+    private static let valFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.maximumFractionDigits = 2
-        return formatter.string(from: NSNumber(value: num)) ?? String(format: "%.2f", num)
+        return formatter
+    }()
+
+    private func formattedVal(_ num: Double) -> String {
+        Self.valFormatter.string(from: NSNumber(value: num)) ?? String(format: "%.2f", num)
     }
     
     private func formattedAmountVal(_ num: Double) -> String {
@@ -1800,5 +1748,124 @@ struct MarketAssetDetailView: View {
         }
         
         showFetchCmpSheet = true
+    }
+}
+
+private struct MarketAssetBuyDecisionCard: View {
+    @Query(filter: #Predicate<BuyDecisionHelper> { $0.asset != nil }) private var linkedHelpers: [BuyDecisionHelper]
+
+    let asset: Asset
+    let onEdit: (BuyDecisionHelper) -> Void
+    let onAdd: () -> Void
+
+    private static let valFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = 2
+        return formatter
+    }()
+
+    var body: some View {
+        if let helper = linkedHelpers.first(where: { $0.asset?.persistentModelID == asset.persistentModelID }) {
+            let rating = helper.currentRating
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Buy Decision Helper")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text("Rating:")
+                                .font(.subheadline)
+                            HStack(spacing: 4) {
+                                Image(systemName: rating.icon)
+                                Text(rating.rawValue)
+                                    .font(.subheadline)
+                                    .fontWeight(.bold)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(rating.color.opacity(0.15))
+                            .foregroundStyle(rating.color)
+                            .clipShape(Capsule())
+                        }
+                    }
+                    Spacer()
+                    Button("Edit Bands") {
+                        onEdit(helper)
+                    }
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("TARGET THRESHOLDS (\(helper.activeCurrencyCode))")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+
+                    let symbol = helper.currencySymbol
+                    let cmp = helper.activePrice
+                    HStack(spacing: 6) {
+                        bandTag(label: "Strong Buy ≤", val: helper.strongBuyPrice, symbol: symbol, active: cmp > 0 && cmp <= helper.strongBuyPrice, color: .green)
+                        bandTag(label: "Buy ≤", val: helper.buyPrice, symbol: symbol, active: cmp > helper.strongBuyPrice && cmp <= helper.buyPrice, color: AppTheme.gain)
+                        bandTag(label: "Accumulate ≤", val: helper.accumulatePrice, symbol: symbol, active: cmp > helper.buyPrice && cmp <= helper.accumulatePrice, color: .blue)
+                        bandTag(label: "Hold ≤", val: helper.holdPrice, symbol: symbol, active: cmp > helper.accumulatePrice && cmp <= helper.holdPrice, color: .orange)
+                    }
+                }
+            }
+            .padding()
+            .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemBackground)))
+            .padding(.horizontal)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Image(systemName: "cart.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Buy Decision Target Bands")
+                            .font(.headline)
+                        Text("Set target price thresholds for Strong Buy, Buy, Accumulate, and Hold.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Button(action: onAdd) {
+                    Text("Set Decision Target Bands")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color.green)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .padding(.top, 4)
+            }
+            .padding()
+            .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemBackground)))
+            .padding(.horizontal)
+        }
+    }
+
+    private func bandTag(label: String, val: Double, symbol: String, active: Bool, color: Color) -> some View {
+        let valText = val > 0 ? "\(symbol)\(Self.valFormatter.string(from: NSNumber(value: val)) ?? String(format: "%.2f", val))" : "N/A"
+        return VStack(spacing: 2) {
+            Text(label)
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(active ? color : .secondary)
+            Text(valText)
+                .font(.system(size: 10, weight: active ? .bold : .medium, design: .rounded))
+                .foregroundStyle(active ? color : .primary)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .background(active ? color.opacity(0.18) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? color : Color.gray.opacity(0.2), lineWidth: active ? 1.5 : 0.5))
     }
 }

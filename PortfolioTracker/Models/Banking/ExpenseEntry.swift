@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class ExpenseEntry {
+    #Index<ExpenseEntry>([\.id], [\.expenseDate], [\.linkedBankTransactionId], [\.linkedCreditCardTransactionId])
     var id: UUID = UUID()
     var title: String = ""
     var amount: Decimal = Decimal.zero

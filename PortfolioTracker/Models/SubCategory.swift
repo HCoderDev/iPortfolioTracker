@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class SubCategory {
+    #Index<SubCategory>([\.name])
     var name: String
     var category: Category?
     var targetAllocationRaw: Double? = 0.0

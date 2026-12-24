@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class Category {
+    #Index<Category>([\.name])
     var name: String
     var currencyCode: String
     var lastInrExchangeRate: Double?

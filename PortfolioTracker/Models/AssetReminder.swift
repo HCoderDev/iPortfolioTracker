@@ -10,6 +10,7 @@ import SwiftData
 
 @Model
 final class AssetReminder {
+    #Index<AssetReminder>([\.eventDate], [\.isCompleted, \.eventDate])
     var title: String
     var eventDate: Date
     var notes: String

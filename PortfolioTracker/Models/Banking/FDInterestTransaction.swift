@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class FDInterestTransaction {
+    #Index<FDInterestTransaction>([\.id], [\.creditDate], [\.linkedBankTransactionId])
     var id: UUID = UUID()
     var fixedDeposit: FixedDeposit?
     var creditDate: Date = Date()

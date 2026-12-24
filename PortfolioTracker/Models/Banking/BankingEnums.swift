@@ -74,8 +74,21 @@ enum InterestFrequency: String, CaseIterable, Identifiable, Codable {
 enum BankTransactionType: String, CaseIterable, Identifiable, Codable {
     case openingBalance = "Opening Balance"
     case deposit = "Deposit"
+    case salaryCredit = "Salary / Income Credit"
+    case dividendCredit = "Dividend / Payout Credit"
+    case refundCashback = "Refund / Cashback"
+    case reimbursement = "Reimbursement"
+    case rentalIncome = "Rental / Side Income"
+    case loanProceeds = "Loan / Borrowed Credit"
     case withdrawal = "Withdrawal"
+    case upiTransfer = "UPI / Online Transfer Out"
+    case billUtilityPayment = "Bill / Utility Payment"
     case cashSpend = "Cash Spend"
+    case atmCashWithdrawal = "ATM / Branch Cash Withdrawal"
+    case emiLoanPayment = "EMI / Loan Repayment"
+    case subscriptionPayment = "Subscription / Auto-Debit"
+    case insurancePremium = "Insurance Premium"
+    case taxPayment = "Tax / Advance Tax"
     case interestCredit = "Interest Credit"
     case bankTransferIn = "Bank Transfer In"
     case bankTransferOut = "Bank Transfer Out"
@@ -94,9 +107,14 @@ enum BankTransactionType: String, CaseIterable, Identifiable, Codable {
     
     var defaultSide: LedgerEntrySide {
         switch self {
-        case .openingBalance, .deposit, .interestCredit, .bankTransferIn, .fdClosure, .fdInterestPayout, .investmentRedemption:
+        case .openingBalance, .deposit, .salaryCredit, .interestCredit, .dividendCredit,
+             .refundCashback, .reimbursement, .rentalIncome, .loanProceeds,
+             .bankTransferIn, .fdClosure, .fdInterestPayout, .investmentRedemption:
             return .credit
-        case .withdrawal, .cashSpend, .bankTransferOut, .fdCreation, .tdsDeduction, .bankCharges, .investmentOutflow, .creditCardBillPayment:
+        case .withdrawal, .upiTransfer, .billUtilityPayment, .cashSpend, .atmCashWithdrawal,
+             .emiLoanPayment, .subscriptionPayment, .insurancePremium, .taxPayment,
+             .bankTransferOut, .fdCreation, .tdsDeduction, .bankCharges,
+             .investmentOutflow, .creditCardBillPayment:
             return .debit
         case .fdRenewal, .adjustment:
             return .credit
@@ -107,8 +125,21 @@ enum BankTransactionType: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .openingBalance: return "flag.fill"
         case .deposit: return "arrow.down.circle.fill"
+        case .salaryCredit: return "briefcase.fill"
+        case .dividendCredit: return "gift.fill"
+        case .refundCashback: return "arrow.uturn.backward.circle.fill"
+        case .reimbursement: return "person.crop.circle.badge.checkmark"
+        case .rentalIncome: return "house.fill"
+        case .loanProceeds: return "banknote.fill"
         case .withdrawal: return "arrow.up.circle.fill"
+        case .upiTransfer: return "qrcode"
+        case .billUtilityPayment: return "bolt.circle.fill"
         case .cashSpend: return "bag.fill"
+        case .atmCashWithdrawal: return "banknote"
+        case .emiLoanPayment: return "calendar.badge.minus"
+        case .subscriptionPayment: return "repeat.circle.fill"
+        case .insurancePremium: return "shield.lefthalf.filled"
+        case .taxPayment: return "doc.plaintext.fill"
         case .interestCredit: return "percent"
         case .bankTransferIn: return "arrow.down.left.circle.fill"
         case .bankTransferOut: return "arrow.up.right.circle.fill"
@@ -141,13 +172,40 @@ enum BankTransactionType: String, CaseIterable, Identifiable, Codable {
     /// Investments, redemptions, transfers, FD creations, and Credit Card bill payments cannot be marked as expenses.
     var canLinkAsExpense: Bool {
         switch self {
-        case .withdrawal, .cashSpend, .bankCharges:
+        case .withdrawal, .upiTransfer, .billUtilityPayment, .cashSpend,
+             .emiLoanPayment, .subscriptionPayment, .insurancePremium,
+             .taxPayment, .bankCharges:
             return true
         case .adjustment:
             return true // only if debit side, enforced in service
         default:
             return false
         }
+    }
+
+    static func manualCreditTypes(forCashAccount: Bool) -> [BankTransactionType] {
+        if forCashAccount {
+            return [.deposit, .salaryCredit, .refundCashback, .reimbursement, .rentalIncome, .loanProceeds]
+        }
+        return [
+            .deposit, .salaryCredit, .interestCredit, .dividendCredit,
+            .refundCashback, .reimbursement, .rentalIncome, .loanProceeds,
+            .investmentRedemption
+        ]
+    }
+
+    static func manualDebitTypes(forCashAccount: Bool) -> [BankTransactionType] {
+        if forCashAccount {
+            return [
+                .cashSpend, .withdrawal, .upiTransfer, .billUtilityPayment,
+                .emiLoanPayment, .subscriptionPayment, .bankCharges
+            ]
+        }
+        return [
+            .withdrawal, .upiTransfer, .billUtilityPayment, .atmCashWithdrawal,
+            .cashSpend, .emiLoanPayment, .subscriptionPayment, .insurancePremium,
+            .taxPayment, .tdsDeduction, .bankCharges, .investmentOutflow
+        ]
     }
 }
 

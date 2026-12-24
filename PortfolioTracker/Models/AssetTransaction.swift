@@ -14,6 +14,7 @@ enum TransactionType: String, Codable, CaseIterable {
 
 @Model
 final class AssetTransaction {
+    #Index<AssetTransaction>([\.date], [\.date, \.createdAt])
     var type: TransactionType
     var units: Double
     var pricePerUnit: Double

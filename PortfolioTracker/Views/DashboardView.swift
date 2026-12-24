@@ -49,45 +49,59 @@ struct DashboardView: View {
         return (value * srcCurrency.exchangeRate) / tgtCurrency.exchangeRate
     }
     
-    private var portfolioData: (totalValue: Double, categoryAllocations: [PieSlice], categoryCards: [CategoryCardData]) {
+    private var portfolioData: (totalValue: Double, categoryAllocations: [PieSlice], categoryCards: [CategoryCardData], driftedCategories: [String]) {
         var totalValue = 0.0
         var allocations: [PieSlice] = []
         var cards: [CategoryCardData] = []
         var linkedAccountIDs: Set<UUID> = []
-        
+
+        let rateByCode = Dictionary(uniqueKeysWithValues: currencies.map { ($0.code, $0.exchangeRate) })
+        let assetsByCategory = Dictionary(grouping: allAssets, by: { $0.category?.persistentModelID })
+        let activeBanksByCategory = Dictionary(
+            grouping: bankAccounts.filter { $0.status != .archived && $0.category != nil },
+            by: { $0.category!.persistentModelID }
+        )
+
+        let targetsSum = categories.reduce(0.0) { $0 + $1.targetAllocationPercent }
+        let checkDrift = abs(targetsSum - 100.0) < 0.01
+        var driftCandidates: [(name: String, target: Double, val: Double)] = []
+        var totalDriftPortfolioVal = 0.0
+
         for category in categories {
-            let assetsInCat = allAssets.filter { $0.category?.persistentModelID == category.persistentModelID }
+            let assetsInCat = assetsByCategory[category.persistentModelID] ?? []
             var catInvested = 0.0
             var catCurrentValue = 0.0
             var catCurrentValueInINR = 0.0
+            var catDriftValINR = 0.0
             var assetRows: [AssetRowData] = []
             var bankRows: [BankCardRowData] = []
-            
-            let inrRate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
-            
+
+            let inrRate: Double = {
+                if category.currencyCode == "INR" { return 1.0 }
+                if let curRate = rateByCode[category.currencyCode], curRate > 0 { return curRate }
+                return category.lastInrExchangeRate ?? 1.0
+            }()
 
             for asset in assetsInCat {
                 if PortfolioMetrics.isSoldOff(asset) { continue }
                 let units = PortfolioMetrics.totalUnits(for: asset)
                 guard units > 0 else { continue }
-                
+
                 let invested = dashboardCurrency == "INR" ? PortfolioMetrics.investedValueInINR(for: asset, rate: inrRate) : PortfolioMetrics.investedValue(for: asset)
-                let value = dashboardCurrency == "INR" ? PortfolioMetrics.currentValueInINR(for: asset, rate: inrRate) : PortfolioMetrics.currentValue(for: asset)
-                
-                let convertedInvested = invested
-                let convertedValue = value
-                
-                catInvested += convertedInvested
-                catCurrentValue += convertedValue
-                assetRows.append(AssetRowData(asset: asset, value: convertedValue))
-                
-                catCurrentValueInINR += dashboardCurrency == "INR" ? value : (value * inrRate)
+                let localValue = PortfolioMetrics.currentValue(for: asset)
+                let value = dashboardCurrency == "INR" ? (localValue * inrRate) : localValue
+
+                catInvested += invested
+                catCurrentValue += value
+                assetRows.append(AssetRowData(asset: asset, value: value))
+
+                let valueInINR = localValue * inrRate
+                catCurrentValueInINR += dashboardCurrency == "INR" ? value : valueInINR
+                catDriftValINR += valueInINR
             }
-            
+
             if category.isBankCategory {
-                let linkedBanks = bankAccounts.filter {
-                    $0.category?.persistentModelID == category.persistentModelID && $0.status != .archived
-                }
+                let linkedBanks = activeBanksByCategory[category.persistentModelID] ?? []
                 for bank in linkedBanks {
                     linkedAccountIDs.insert(bank.id)
                     let bal = bank.currentBalance.doubleValue
@@ -97,6 +111,7 @@ struct DashboardView: View {
                     catInvested += bal + fdPrin - ccOut
                     catCurrentValue += bal + fdVal - ccOut
                     catCurrentValueInINR += bal + fdVal - ccOut
+                    catDriftValINR += bal + fdVal
                     bankRows.append(BankCardRowData(
                         account: bank,
                         balance: bal,
@@ -107,16 +122,20 @@ struct DashboardView: View {
                     ))
                 }
             }
-            
+
             totalValue += catCurrentValueInINR
-            
+            if checkDrift {
+                driftCandidates.append((category.name, category.targetAllocationPercent, catDriftValINR))
+                totalDriftPortfolioVal += catDriftValINR
+            }
+
             if catCurrentValueInINR > 0 {
                 allocations.append(PieSlice(label: category.name, value: catCurrentValueInINR))
             }
-            
+
             assetRows.sort(by: { $0.value > $1.value })
             bankRows.sort(by: { $0.totalValue > $1.totalValue })
-            
+
             cards.append(CategoryCardData(
                 category: category,
                 invested: catInvested,
@@ -126,7 +145,7 @@ struct DashboardView: View {
                 bankAccounts: bankRows
             ))
         }
-        
+
         let standaloneAccounts = bankAccounts.filter { !linkedAccountIDs.contains($0.id) }
         let standaloneFDs = fixedDeposits.filter { fd in
             guard let acc = fd.bankAccount else { return true }
@@ -139,7 +158,7 @@ struct DashboardView: View {
         let bankBalancesINR = BankingPortfolioIntegration.totalBankBalance(accounts: standaloneAccounts).doubleValue
         let fdValueINR = BankingPortfolioIntegration.totalFDCurrentValue(fixedDeposits: standaloneFDs).doubleValue
         let standaloneCCOut = BankingPortfolioIntegration.totalCreditCardOutstanding(cards: standaloneCards).doubleValue
-        
+
         if bankBalancesINR > 0 {
             totalValue += bankBalancesINR
             allocations.append(PieSlice(label: "Bank Balances", value: bankBalancesINR))
@@ -151,48 +170,21 @@ struct DashboardView: View {
         if standaloneCCOut > 0 {
             totalValue -= standaloneCCOut
         }
-        
+
         allocations.sort(by: { $0.value > $1.value })
         cards.sort(by: { $0.currentValue > $1.currentValue })
-        
-        return (totalValue, allocations, cards)
-    }
-    
-    private var driftedCategories: [String] {
-        let targetsSum = categories.reduce(0.0) { $0 + $1.targetAllocationPercent }
-        guard abs(targetsSum - 100.0) < 0.01 else { return [] }
-        
-        var catVals: [(name: String, target: Double, val: Double)] = []
-        for category in categories {
-            let assetsInCat = allAssets.filter { $0.category?.persistentModelID == category.persistentModelID }
-            var catVal = 0.0
-            let inrRate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
-            for asset in assetsInCat {
-                if PortfolioMetrics.isSoldOff(asset) { continue }
-                let units = PortfolioMetrics.totalUnits(for: asset)
-                guard units > 0 else { continue }
-                catVal += PortfolioMetrics.currentValue(for: asset) * inrRate
-            }
-            if category.isBankCategory {
-                for bank in bankAccounts where bank.category?.persistentModelID == category.persistentModelID && bank.status != .archived {
-                    catVal += (bank.currentBalance + bank.totalActiveFDValue).doubleValue
+
+        var drifted: [String] = []
+        if checkDrift && totalDriftPortfolioVal > 0 {
+            for item in driftCandidates {
+                let actualPercent = (item.val / totalDriftPortfolioVal) * 100.0
+                if abs(actualPercent - item.target) > 5.0 {
+                    drifted.append(item.name)
                 }
             }
-            catVals.append((category.name, category.targetAllocationPercent, catVal))
         }
-        
-        let totalVal = catVals.reduce(0.0) { $0 + $1.val }
-        guard totalVal > 0 else { return [] }
-        
-        var drifted: [String] = []
-        for item in catVals {
-            let actualPercent = (item.val / totalVal) * 100.0
-            let drift = actualPercent - item.target
-            if abs(drift) > 5.0 {
-                drifted.append(item.name)
-            }
-        }
-        return drifted
+
+        return (totalValue, allocations, cards, drifted)
     }
     
     @State private var showLayoutSettings = false
@@ -203,7 +195,7 @@ struct DashboardView: View {
         ScrollView {
             VStack(spacing: 20) {
                 // Drift Warning Banner (Apple Caution HIG Banner)
-                let driftedCats = driftedCategories
+                let driftedCats = data.driftedCategories
                 if !driftedCats.isEmpty {
                     NavigationLink(destination: PortfolioRebalancerView()) {
                         HStack(spacing: 14) {

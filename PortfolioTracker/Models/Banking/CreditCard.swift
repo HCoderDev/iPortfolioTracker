@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class CreditCard {
+    #Index<CreditCard>([\.id], [\.cardName], [\.statusRaw])
     var id: UUID = UUID()
     var cardName: String = ""
     var lastFourDigits: String? = nil

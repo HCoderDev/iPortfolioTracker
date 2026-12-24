@@ -39,12 +39,19 @@ struct AllAssetsView: View {
     private var consolidatedData: (totalValueINR: Double, totalInvestedINR: Double, groups: [CategorySummaryGroup]) {
         var overallCurrentValueINR = 0.0
         var overallInvestedINR = 0.0
-        
+
+        let rateByCode = Dictionary(uniqueKeysWithValues: currencies.map { ($0.code, $0.exchangeRate) })
+        let assetsByCategory = Dictionary(grouping: allAssets, by: { $0.category?.persistentModelID })
+
         var tempGroups: [(category: Category, invested: Double, current: Double, assets: [AssetSummaryRow])] = []
-        
+
         for category in categories {
-            let assetsInCat = allAssets.filter { $0.category?.persistentModelID == category.persistentModelID }
-            let rate = PortfolioMetrics.currentInrExchangeRate(for: category, currencies: currencies)
+            let assetsInCat = assetsByCategory[category.persistentModelID] ?? []
+            let rate: Double = {
+                if category.currencyCode == "INR" { return 1.0 }
+                if let curRate = rateByCode[category.currencyCode], curRate > 0 { return curRate }
+                return category.lastInrExchangeRate ?? 1.0
+            }()
             
             var catInvestedINR = 0.0
             var catCurrentValueINR = 0.0

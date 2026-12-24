@@ -517,7 +517,7 @@ struct BankAccountFormSheet: View {
 struct BankTransactionSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @Query(sort: \ExpenseCategory.name) private var expenseCategories: [ExpenseCategory]
+    @Query(filter: #Predicate<ExpenseCategory> { !$0.isArchived }, sort: \ExpenseCategory.name) private var activeExpenseCategories: [ExpenseCategory]
     
     let account: BankAccount
     @State private var txType: BankTransactionType
@@ -534,18 +534,24 @@ struct BankTransactionSheet: View {
     @State private var expenseMerchant = ""
     @State private var errorMessage: String?
     
-    private var supportedTypes: [BankTransactionType] {
-        if account.isCashInHand || account.accountType == .cash {
-            return [.cashSpend, .deposit, .withdrawal, .adjustment]
-        }
-        return [
-            .deposit, .withdrawal, .interestCredit, .investmentOutflow,
-            .investmentRedemption, .tdsDeduction, .bankCharges, .adjustment
-        ]
+    private var isCashAccount: Bool {
+        account.isCashInHand || account.accountType == .cash
     }
-    
-    private var activeExpenseCategories: [ExpenseCategory] {
-        expenseCategories.filter { !$0.isArchived }
+
+    private var creditTypes: [BankTransactionType] {
+        BankTransactionType.manualCreditTypes(forCashAccount: isCashAccount)
+    }
+
+    private var debitTypes: [BankTransactionType] {
+        BankTransactionType.manualDebitTypes(forCashAccount: isCashAccount)
+    }
+
+    private var effectiveSide: LedgerEntrySide {
+        txType == .adjustment ? adjustmentSide : txType.defaultSide
+    }
+
+    private var supportsCashToHandTransfer: Bool {
+        (txType == .withdrawal || txType == .atmCashWithdrawal) && !isCashAccount
     }
     
     private var isEligibleForExpenseLinking: Bool {
@@ -573,9 +579,30 @@ struct BankTransactionSheet: View {
                 
                 Section("Transaction Details") {
                     Picker("Type", selection: $txType) {
-                        ForEach(supportedTypes) { t in
-                            Label(t.rawValue, systemImage: t.icon).tag(t)
+                        Section("Credit (+ Balance)") {
+                            ForEach(creditTypes) { t in
+                                Label(t.rawValue, systemImage: t.icon).tag(t)
+                            }
                         }
+                        Section("Debit (- Balance)") {
+                            ForEach(debitTypes) { t in
+                                Label(t.rawValue, systemImage: t.icon).tag(t)
+                            }
+                        }
+                        Section("Flexible") {
+                            Label(BankTransactionType.adjustment.rawValue, systemImage: BankTransactionType.adjustment.icon)
+                                .tag(BankTransactionType.adjustment)
+                        }
+                    }
+
+                    LabeledContent("Effect on Balance") {
+                        Text(effectiveSide == .credit ? "Credit (+ Balance)" : "Debit (- Balance)")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background((effectiveSide == .credit ? AppTheme.profit : AppTheme.loss).opacity(0.14))
+                            .foregroundStyle(effectiveSide == .credit ? AppTheme.profit : AppTheme.loss)
+                            .clipShape(Capsule())
                     }
                     
                     if txType == .adjustment {
@@ -586,7 +613,7 @@ struct BankTransactionSheet: View {
                         .pickerStyle(.segmented)
                     }
                     
-                    if txType == .withdrawal && !account.isCashInHand && account.accountType != .cash {
+                    if supportsCashToHandTransfer {
                         Toggle("Cash Withdrawal (Move to Cash in Hand)", isOn: $withdrawToCashInHand)
                             .tint(AppTheme.accent)
                     }
@@ -651,7 +678,7 @@ struct BankTransactionSheet: View {
                 if !newVal.canLinkAsExpense {
                     linkAsExpense = false
                 }
-                if newVal != .withdrawal {
+                if newVal != .withdrawal && newVal != .atmCashWithdrawal {
                     withdrawToCashInHand = false
                 }
             }
@@ -672,7 +699,7 @@ struct BankTransactionSheet: View {
             return
         }
         do {
-            if txType == .withdrawal && withdrawToCashInHand {
+            if (txType == .withdrawal || txType == .atmCashWithdrawal) && withdrawToCashInHand {
                 _ = try BankingService.withdrawCashToHand(
                     from: account,
                     amount: amount,

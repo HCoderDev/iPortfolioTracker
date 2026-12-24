@@ -8,6 +8,7 @@ import SwiftData
 
 @Model
 final class BankAccount {
+    #Index<BankAccount>([\.id], [\.nickname], [\.statusRaw], [\.isCashInHand])
     var id: UUID = UUID()
     var institution: BankInstitution?
     var category: Category? = nil

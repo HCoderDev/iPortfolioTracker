@@ -9,13 +9,13 @@ import SwiftData
 struct EditBankTransactionSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @Query private var passiveEntries: [PassiveIncomeEntry]
-    @Query private var fdInterestEntries: [FDInterestTransaction]
-    @Query(sort: \ExpenseCategory.name) private var expenseCategories: [ExpenseCategory]
-    @Query private var expenses: [ExpenseEntry]
+    @Query(filter: #Predicate<ExpenseCategory> { !$0.isArchived }, sort: \ExpenseCategory.name) private var activeExpenseCategories: [ExpenseCategory]
     
     let transaction: BankTransaction
     
+    @State private var txType: BankTransactionType = .deposit
+    @State private var linkedIncome: PassiveIncomeEntry?
+    @State private var linkedFDInterest: FDInterestTransaction?
     @State private var amountStr = ""
     @State private var tdsStr = ""
     @State private var date = Date()
@@ -29,31 +29,48 @@ struct EditBankTransactionSheet: View {
     @State private var showDeleteConfirmation = false
     @State private var errorMessage: String?
     
-    private var activeExpenseCategories: [ExpenseCategory] {
-        expenseCategories.filter { !$0.isArchived }
+    private var isCashAccount: Bool {
+        transaction.account?.isCashInHand == true || transaction.account?.accountType == .cash
+    }
+
+    private var creditTypes: [BankTransactionType] {
+        BankTransactionType.manualCreditTypes(forCashAccount: isCashAccount)
+    }
+
+    private var debitTypes: [BankTransactionType] {
+        BankTransactionType.manualDebitTypes(forCashAccount: isCashAccount)
     }
     
+    private var effectiveSide: LedgerEntrySide {
+        txType == .adjustment ? entrySide : txType.defaultSide
+    }
+
     private var isEligibleForExpenseLinking: Bool {
-        if transaction.transactionType == .adjustment {
+        if txType == .adjustment {
             return entrySide == .debit
         }
-        return transaction.transactionType.canLinkAsExpense
-    }
-    
-    private var linkedIncome: PassiveIncomeEntry? {
-        passiveEntries.first { $0.linkedBankTransactionId == transaction.id }
-    }
-    
-    private var linkedFDInterest: FDInterestTransaction? {
-        fdInterestEntries.first { $0.linkedBankTransactionId == transaction.id }
+        return txType.canLinkAsExpense && effectiveSide == .debit
     }
     
     private var isInterestLinked: Bool {
         linkedIncome != nil || linkedFDInterest != nil
     }
+
+    private var showsTDSField: Bool {
+        linkedFDInterest != nil || txType == .interestCredit
+    }
     
     private var isTransfer: Bool {
         transaction.transferGroupId != nil
+    }
+
+    private var isTypeLocked: Bool {
+        isTransfer ||
+        linkedFDInterest != nil ||
+        transaction.linkedFDId != nil ||
+        transaction.linkedCreditCardTransactionId != nil ||
+        transaction.transactionType == .openingBalance ||
+        transaction.transactionType == .fdRenewal
     }
     
     private var deleteConfirmationMessage: String {
@@ -63,7 +80,7 @@ struct EditBankTransactionSheet: View {
         if isInterestLinked {
             return "Deleting this interest entry will also remove the linked Passive Income / FD Interest record and recalculate the account balance."
         }
-        if transaction.transactionType == .openingBalance {
+        if txType == .openingBalance {
             return "Deleting the Opening Balance entry will reset the account's opening balance to ₹0.00 and recalculate the current balance."
         }
         return "Are you sure you want to delete this statement entry? The account balance will be recalculated automatically."
@@ -74,21 +91,55 @@ struct EditBankTransactionSheet: View {
             Form {
                 Section("Statement Entry Info") {
                     LabeledContent("Account", value: transaction.account?.displayTitle ?? "—")
-                    LabeledContent("Type", value: transaction.transactionType.rawValue)
+                    if isTypeLocked {
+                        LabeledContent("Type", value: transaction.transactionType.rawValue)
+                        Text("Transaction type is locked for opening balances, inter-account transfers, fixed deposits, and credit card bill payments.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker("Type", selection: $txType) {
+                            Section("Credit (+ Balance)") {
+                                ForEach(creditTypes) { t in
+                                    Label(t.rawValue, systemImage: t.icon).tag(t)
+                                }
+                            }
+                            Section("Debit (- Balance)") {
+                                ForEach(debitTypes) { t in
+                                    Label(t.rawValue, systemImage: t.icon).tag(t)
+                                }
+                            }
+                            Section("Flexible") {
+                                Label(BankTransactionType.adjustment.rawValue, systemImage: BankTransactionType.adjustment.icon)
+                                    .tag(BankTransactionType.adjustment)
+                            }
+                        }
+                    }
+
+                    LabeledContent("Effect on Balance") {
+                        let shownSide = isTypeLocked ? transaction.entrySide : effectiveSide
+                        Text(shownSide == .credit ? "Credit (+ Balance)" : "Debit (- Balance)")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background((shownSide == .credit ? AppTheme.profit : AppTheme.loss).opacity(0.14))
+                            .foregroundStyle(shownSide == .credit ? AppTheme.profit : AppTheme.loss)
+                            .clipShape(Capsule())
+                    }
+
                     if isTransfer {
                         Label("Paired transfer: edits to amount/date sync to the counterparty account.", systemImage: "arrow.left.arrow.right")
                             .font(.caption)
                             .foregroundStyle(AppTheme.accent)
                     }
-                    if isInterestLinked {
-                        Label("Linked to Passive Income: edits sync gross interest, TDS, and net credit.", systemImage: "indianrupeesign.circle")
+                    if linkedFDInterest != nil || txType == .interestCredit {
+                        Label("Synced with Passive Income: interest edits update gross interest, TDS, and net credit.", systemImage: "indianrupeesign.circle")
                             .font(.caption)
                             .foregroundStyle(AppTheme.profit)
                     }
                 }
                 
                 Section("Edit Details") {
-                    if transaction.transactionType == .adjustment {
+                    if !isTypeLocked && txType == .adjustment {
                         Picker("Direction", selection: $entrySide) {
                             Text("Credit (+ Balance)").tag(LedgerEntrySide.credit)
                             Text("Debit (- Balance)").tag(LedgerEntrySide.debit)
@@ -96,10 +147,10 @@ struct EditBankTransactionSheet: View {
                         .pickerStyle(.segmented)
                     }
                     
-                    TextField(isInterestLinked ? "Gross Interest Amount (₹)" : "Amount (₹)", text: $amountStr)
+                    TextField(showsTDSField ? "Gross Interest Amount (₹)" : "Amount (₹)", text: $amountStr)
                         .keyboardType(.decimalPad)
                     
-                    if isInterestLinked {
+                    if showsTDSField {
                         TextField("TDS Deducted (₹)", text: $tdsStr)
                             .keyboardType(.decimalPad)
                     }
@@ -159,10 +210,22 @@ struct EditBankTransactionSheet: View {
                 }
             }
             .onAppear {
-                if let inc = linkedIncome {
+                txType = transaction.transactionType
+                let targetTxID = transaction.id
+                var incDesc = FetchDescriptor<PassiveIncomeEntry>(predicate: #Predicate { $0.linkedBankTransactionId == targetTxID })
+                incDesc.fetchLimit = 1
+                let fetchedInc = (try? modelContext.fetch(incDesc))?.first
+                linkedIncome = fetchedInc
+
+                var fdIntDesc = FetchDescriptor<FDInterestTransaction>(predicate: #Predicate { $0.linkedBankTransactionId == targetTxID })
+                fdIntDesc.fetchLimit = 1
+                let fetchedFDInt = (try? modelContext.fetch(fdIntDesc))?.first
+                linkedFDInterest = fetchedFDInt
+
+                if let inc = fetchedInc {
                     amountStr = "\(inc.grossAmount)"
                     tdsStr = "\(inc.tdsAmount)"
-                } else if let fdInt = linkedFDInterest {
+                } else if let fdInt = fetchedFDInt {
                     amountStr = "\(fdInt.grossInterest)"
                     tdsStr = "\(fdInt.tdsAmount)"
                 } else {
@@ -175,13 +238,32 @@ struct EditBankTransactionSheet: View {
                 notes = transaction.notes ?? ""
                 entrySide = transaction.entrySide
                 try? BankingService.seedDefaultExpenseCategoriesIfNeeded(in: modelContext)
-                if let exp = expenses.first(where: { $0.id == transaction.linkedExpenseId || $0.linkedBankTransactionId == transaction.id }) {
+                var expDesc: FetchDescriptor<ExpenseEntry>
+                if let expId = transaction.linkedExpenseId {
+                    expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.id == expId || $0.linkedBankTransactionId == targetTxID })
+                } else {
+                    expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.linkedBankTransactionId == targetTxID })
+                }
+                expDesc.fetchLimit = 1
+                if let exp = (try? modelContext.fetch(expDesc))?.first {
                     linkAsExpense = true
                     selectedExpenseCategory = exp.expenseCategory
                     expenseMerchant = exp.merchant ?? ""
                 } else {
                     linkAsExpense = false
                     selectedExpenseCategory = activeExpenseCategories.first
+                }
+            }
+            .onChange(of: txType) { oldVal, newVal in
+                guard !isTypeLocked else { return }
+                if newVal != .adjustment {
+                    entrySide = newVal.defaultSide
+                }
+                if !isEligibleForExpenseLinking {
+                    linkAsExpense = false
+                }
+                if descriptionText.trimmingCharacters(in: .whitespacesAndNewlines) == oldVal.rawValue {
+                    descriptionText = newVal.rawValue
                 }
             }
             .confirmationDialog("Delete Statement Entry?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
@@ -205,7 +287,7 @@ struct EditBankTransactionSheet: View {
     
     private var isValidAmount: Bool {
         guard let amt = Decimal(string: amountStr.trimmingCharacters(in: .whitespaces)) else { return false }
-        if transaction.transactionType == .fdRenewal {
+        if txType == .fdRenewal {
             return amt >= 0
         }
         return amt > 0
@@ -213,9 +295,11 @@ struct EditBankTransactionSheet: View {
     
     private func saveChanges() {
         guard let amt = Decimal(string: amountStr.trimmingCharacters(in: .whitespaces)) else { return }
-        let tds = isInterestLinked
+        let tds = showsTDSField
             ? (Decimal(string: tdsStr.trimmingCharacters(in: .whitespaces)) ?? Decimal.zero)
             : nil
+        let updatedType: BankTransactionType? = isTypeLocked ? nil : txType
+        let updatedSide: LedgerEntrySide? = isTypeLocked ? nil : (txType == .adjustment ? entrySide : txType.defaultSide)
         do {
             try BankingService.updateBankTransaction(
                 transaction,
@@ -224,7 +308,8 @@ struct EditBankTransactionSheet: View {
                 description: descriptionText,
                 referenceNumber: referenceNumber.isEmpty ? nil : referenceNumber,
                 notes: notes.isEmpty ? nil : notes,
-                entrySide: transaction.transactionType == .adjustment ? entrySide : nil,
+                transactionType: updatedType,
+                entrySide: updatedSide,
                 tdsAmount: tds,
                 in: modelContext
             )
@@ -234,6 +319,13 @@ struct EditBankTransactionSheet: View {
                     linkAsExpense: linkAsExpense,
                     expenseCategory: selectedExpenseCategory,
                     merchant: expenseMerchant.isEmpty ? nil : expenseMerchant,
+                    in: modelContext
+                )
+            } else if transaction.linkedExpenseId != nil {
+                try BankingService.setExpenseLink(
+                    for: transaction,
+                    linkAsExpense: false,
+                    expenseCategory: nil,
                     in: modelContext
                 )
             }

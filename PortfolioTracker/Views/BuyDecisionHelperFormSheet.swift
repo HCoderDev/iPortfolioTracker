@@ -10,12 +10,11 @@ struct BuyDecisionHelperFormSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     
-    @Query(sort: \Asset.name) private var allAssets: [Asset]
-    
     let helperToEdit: BuyDecisionHelper?
     let preselectedAsset: Asset?
     
     @State private var selectedAssetID: PersistentIdentifier?
+    @State private var selectedAssetCache: Asset?
     @State private var name: String = ""
     @State private var ticker: String = ""
     @State private var currentPriceString: String = ""
@@ -40,8 +39,11 @@ struct BuyDecisionHelperFormSheet: View {
     }
     
     private var selectedAsset: Asset? {
+        if let cached = selectedAssetCache, cached.persistentModelID == selectedAssetID {
+            return cached
+        }
         if let id = selectedAssetID {
-            return allAssets.first(where: { $0.persistentModelID == id })
+            return modelContext.model(for: id) as? Asset
         }
         return preselectedAsset
     }
@@ -51,12 +53,7 @@ struct BuyDecisionHelperFormSheet: View {
             Form {
                 // Section 1: Entry Target Type (Linked Asset vs Non-Existent Entry)
                 Section("Target Asset") {
-                    Picker("Link to Portfolio Asset", selection: $selectedAssetID) {
-                        Text("None (Standalone / Watchlist Entry)").tag(PersistentIdentifier?.none)
-                        ForEach(allAssets) { asset in
-                            Text("\(asset.name)\(asset.ticker.isEmpty ? "" : " (\(asset.ticker))")").tag(PersistentIdentifier?.some(asset.persistentModelID))
-                        }
-                    }
+                    HelperAssetPickerRow(selectedAssetID: $selectedAssetID, selectedAssetCache: $selectedAssetCache)
                     
                     if let asset = selectedAsset {
                         HStack {
@@ -210,6 +207,7 @@ struct BuyDecisionHelperFormSheet: View {
     private func populateForm() {
         if let helper = helperToEdit {
             selectedAssetID = helper.asset?.persistentModelID
+            selectedAssetCache = helper.asset
             name = helper.name
             ticker = helper.ticker
             currentPriceString = helper.currentPrice > 0 ? String(helper.currentPrice) : ""
@@ -223,6 +221,7 @@ struct BuyDecisionHelperFormSheet: View {
             avoidString = helper.avoidPrice > 0 ? String(helper.avoidPrice) : ""
         } else if let asset = preselectedAsset {
             selectedAssetID = asset.persistentModelID
+            selectedAssetCache = asset
             name = asset.name
             ticker = asset.ticker
             currencyCode = asset.category?.currencyCode ?? "USD"
@@ -289,5 +288,27 @@ struct BuyDecisionHelperFormSheet: View {
         }
         
         dismiss()
+    }
+}
+
+private struct HelperAssetPickerRow: View {
+    @Query(sort: \Asset.name) private var allAssets: [Asset]
+    @Binding var selectedAssetID: PersistentIdentifier?
+    @Binding var selectedAssetCache: Asset?
+
+    var body: some View {
+        Picker("Link to Portfolio Asset", selection: $selectedAssetID) {
+            Text("None (Standalone / Watchlist Entry)").tag(PersistentIdentifier?.none)
+            ForEach(allAssets) { asset in
+                Text("\(asset.name)\(asset.ticker.isEmpty ? "" : " (\(asset.ticker))")").tag(PersistentIdentifier?.some(asset.persistentModelID))
+            }
+        }
+        .onChange(of: selectedAssetID) { _, newValue in
+            if let id = newValue {
+                selectedAssetCache = allAssets.first(where: { $0.persistentModelID == id })
+            } else {
+                selectedAssetCache = nil
+            }
+        }
     }
 }
