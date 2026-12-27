@@ -5,6 +5,7 @@
 
 import SwiftUI
 import SwiftData
+import Charts
 
 struct PassiveIncomeView: View {
     @Environment(\.modelContext) private var modelContext
@@ -28,8 +29,17 @@ struct PassiveIncomeView: View {
         case benefits = "Coupons & Benefits"
         var id: String { self.rawValue }
     }
+
+    enum MonthlyViewMode: String, CaseIterable, Identifiable {
+        case breakdown = "Breakdown"
+        case calendar = "Calendar"
+        var id: String { rawValue }
+    }
     
     @State private var selectedPeriodType: PeriodType = .monthly
+    @State private var monthlyViewMode: MonthlyViewMode = .breakdown
+    @State private var selectedCalendarDay: Int? = nil
+    @State private var selectedTrendLabel: String? = nil
     @State private var selectedYear: Int = Calendar.current.component(.year, from: Date())
     @State private var selectedMonth: Int = Calendar.current.component(.month, from: Date())
     @State private var customStartDate: Date = Calendar.current.date(byAdding: .month, value: -1, to: Date()) ?? Date()
@@ -236,6 +246,30 @@ struct PassiveIncomeView: View {
         let totalOther: Double
         let topAsset: (name: String, amount: Double)?
     }
+
+    private struct TrendChartPoint: Identifiable {
+        let key: Int
+        let label: String
+        let fullLabel: String
+        let amount: Double
+        let count: Int
+        let dividendAmount: Double
+        let interestAmount: Double
+        let otherAmount: Double
+        var id: String { label }
+    }
+
+    private struct CalendarIncomeItem: Identifiable {
+        let id: String
+        let date: Date
+        let title: String
+        let subtitle: String
+        let typeBadge: String
+        let amountDisplay: Double
+        let nativeAmountText: String?
+        let tdsAmount: Double?
+        let isBankEntry: Bool
+    }
     
     private struct PreparedDashboardSnapshot {
         let allPassiveTx: [AssetTransaction]
@@ -246,7 +280,8 @@ struct PassiveIncomeView: View {
         let periodSummary: PeriodSummary
         let yearlyRows: [YearlyIncomeRow]
         let lifetimeRows: [LifetimeIncomeRow]
-        let trendChartData: [(label: String, amount: Double)]
+        let trendChartData: [TrendChartPoint]
+        let calendarItemsByDay: [Int: [CalendarIncomeItem]]
         let amountByTxId: [PersistentIdentifier: Double]
     }
     
@@ -279,8 +314,8 @@ struct PassiveIncomeView: View {
         var totalOther = 0.0
         var assetTotals: [String: Double] = [:]
         
-        var yearlyTrendMap: [Int: Double] = [:]
-        var lifetimeTrendMap: [Int: Double] = [:]
+        var yearlyTrendBuckets: [Int: (total: Double, count: Int, div: Double, int: Double, oth: Double)] = [:]
+        var lifetimeTrendBuckets: [Int: (total: Double, count: Int, div: Double, int: Double, oth: Double)] = [:]
         
         for tx in transactions {
             guard isPassiveIncome(tx) else { continue }
@@ -315,10 +350,26 @@ struct PassiveIncomeView: View {
             if selectedPeriodType == .yearly {
                 if txYear == selectedYear {
                     let txMonth = calendar.component(.month, from: tx.date)
-                    yearlyTrendMap[txMonth, default: 0.0] += amt
+                    var b = yearlyTrendBuckets[txMonth] ?? (0.0, 0, 0.0, 0.0, 0.0)
+                    b.total += amt
+                    b.count += 1
+                    switch group {
+                    case .dividends: b.div += amt
+                    case .interest: b.int += amt
+                    case .benefits, .all: b.oth += amt
+                    }
+                    yearlyTrendBuckets[txMonth] = b
                 }
             } else if selectedPeriodType == .lifetime {
-                lifetimeTrendMap[txYear, default: 0.0] += amt
+                var b = lifetimeTrendBuckets[txYear] ?? (0.0, 0, 0.0, 0.0, 0.0)
+                b.total += amt
+                b.count += 1
+                switch group {
+                case .dividends: b.div += amt
+                case .interest: b.int += amt
+                case .benefits, .all: b.oth += amt
+                }
+                lifetimeTrendBuckets[txYear] = b
             }
             
             let inPeriod: Bool = {
@@ -378,10 +429,18 @@ struct PassiveIncomeView: View {
             if selectedPeriodType == .yearly {
                 if entryYear == selectedYear {
                     let entryMonth = calendar.component(.month, from: entry.creditDate)
-                    yearlyTrendMap[entryMonth, default: 0.0] += amt
+                    var b = yearlyTrendBuckets[entryMonth] ?? (0.0, 0, 0.0, 0.0, 0.0)
+                    b.total += amt
+                    b.count += 1
+                    b.int += amt
+                    yearlyTrendBuckets[entryMonth] = b
                 }
             } else if selectedPeriodType == .lifetime {
-                lifetimeTrendMap[entryYear, default: 0.0] += amt
+                var b = lifetimeTrendBuckets[entryYear] ?? (0.0, 0, 0.0, 0.0, 0.0)
+                b.total += amt
+                b.count += 1
+                b.int += amt
+                lifetimeTrendBuckets[entryYear] = b
             }
             
             let inPeriod: Bool = {
@@ -603,18 +662,91 @@ struct PassiveIncomeView: View {
             }
         }
         
-        let trendChartData: [(label: String, amount: Double)] = {
+        let trendChartData: [TrendChartPoint] = {
             if selectedPeriodType == .yearly {
                 return (1...12).map { month in
-                    (label: monthAbbrev(month), amount: yearlyTrendMap[month] ?? 0.0)
+                    let b = yearlyTrendBuckets[month] ?? (0.0, 0, 0.0, 0.0, 0.0)
+                    return TrendChartPoint(
+                        key: month,
+                        label: monthAbbrev(month),
+                        fullLabel: "\(monthName(for: month)) \(selectedYear)",
+                        amount: b.total,
+                        count: b.count,
+                        dividendAmount: b.div,
+                        interestAmount: b.int,
+                        otherAmount: b.oth
+                    )
                 }
             } else if selectedPeriodType == .lifetime {
                 return (resolvedStartYear...curYear).map { yr in
-                    (label: String(yr), amount: lifetimeTrendMap[yr] ?? 0.0)
+                    let b = lifetimeTrendBuckets[yr] ?? (0.0, 0, 0.0, 0.0, 0.0)
+                    return TrendChartPoint(
+                        key: yr,
+                        label: String(yr),
+                        fullLabel: "Year \(yr)",
+                        amount: b.total,
+                        count: b.count,
+                        dividendAmount: b.div,
+                        interestAmount: b.int,
+                        otherAmount: b.oth
+                    )
                 }
             }
             return []
         }()
+
+        var calendarItemsByDay: [Int: [CalendarIncomeItem]] = [:]
+        if selectedPeriodType == .monthly {
+            for tx in periodTx {
+                let day = calendar.component(.day, from: tx.date)
+                let amt = amountByTxId[tx.persistentModelID] ?? 0.0
+                let cat = tx.asset?.category
+                let nativeText: String? = (displayInINR && cat != nil && cat?.currencyCode != "INR")
+                    ? "\(cat!.currencyCode) \(tx.amount.formattedComma)"
+                    : nil
+                var subtitleParts: [String] = []
+                if let catName = cat?.name { subtitleParts.append(catName) }
+                if let brokerName = tx.broker?.name { subtitleParts.append(brokerName) }
+                if let notes = tx.notes, !notes.isEmpty { subtitleParts.append(notes) }
+
+                calendarItemsByDay[day, default: []].append(
+                    CalendarIncomeItem(
+                        id: "tx-\(tx.persistentModelID)",
+                        date: tx.date,
+                        title: tx.asset?.name ?? "Unknown Asset",
+                        subtitle: subtitleParts.isEmpty ? "Portfolio Asset" : subtitleParts.joined(separator: " · "),
+                        typeBadge: tx.rawType,
+                        amountDisplay: amt,
+                        nativeAmountText: nativeText,
+                        tdsAmount: nil,
+                        isBankEntry: false
+                    )
+                )
+            }
+            for entry in periodBankEntries {
+                let day = calendar.component(.day, from: entry.creditDate)
+                let sourceTitle = entry.linkedFDNameSnapshot ?? entry.bankAccount?.displayTitle ?? entry.bankName
+                var sub = entry.financialYear
+                if let notes = entry.notes, !notes.isEmpty { sub += " · \(notes)" }
+
+                calendarItemsByDay[day, default: []].append(
+                    CalendarIncomeItem(
+                        id: "bank-\(entry.id)",
+                        date: entry.creditDate,
+                        title: sourceTitle,
+                        subtitle: sub,
+                        typeBadge: entry.incomeType.rawValue,
+                        amountDisplay: entry.grossAmount.doubleValue,
+                        nativeAmountText: nil,
+                        tdsAmount: entry.tdsAmount > 0 ? entry.tdsAmount.doubleValue : nil,
+                        isBankEntry: true
+                    )
+                )
+            }
+            for day in calendarItemsByDay.keys {
+                calendarItemsByDay[day]?.sort { $0.amountDisplay > $1.amountDisplay }
+            }
+        }
         
         let topAsst = assetTotals.max(by: { $0.value < $1.value }).map { (name: $0.key, amount: $0.value) }
         let summary = PeriodSummary(
@@ -637,6 +769,7 @@ struct PassiveIncomeView: View {
             yearlyRows: yearlyRows,
             lifetimeRows: lifetimeRows,
             trendChartData: trendChartData,
+            calendarItemsByDay: calendarItemsByDay,
             amountByTxId: amountByTxId
         )
     }
@@ -743,40 +876,37 @@ struct PassiveIncomeView: View {
                             .font(.system(size: 12, weight: .medium))
                         }
                     } else {
-                        HStack(spacing: 12) {
-                            if selectedPeriodType != .lifetime {
-                                // Year Menu
-                                Menu {
-                                    Picker("Year", selection: $selectedYear) {
-                                        ForEach(snapshot.availableYears, id: \.self) { year in
-                                            Text(String(year)).tag(year)
-                                        }
-                                    }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text("Year: \(String(selectedYear))")
+                        HStack(spacing: 10) {
+                            if selectedPeriodType == .monthly {
+                                // Quick Left / Right Month Stepper + Month/Year Picker
+                                HStack(spacing: 4) {
+                                    Button {
+                                        shiftMonth(by: -1)
+                                    } label: {
+                                        Image(systemName: "chevron.left")
                                             .font(.system(size: 12, weight: .bold))
-                                        Image(systemName: "chevron.down")
-                                            .font(.caption2)
+                                            .frame(width: 28, height: 28)
+                                            .background(AppTheme.accent.opacity(0.14))
+                                            .foregroundStyle(AppTheme.accent)
+                                            .clipShape(Circle())
                                     }
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(AppTheme.accent)
-                                    .clipShape(Capsule())
-                                }
-                                
-                                // Month Menu
-                                if selectedPeriodType == .monthly {
+                                    .buttonStyle(.plain)
+
                                     Menu {
                                         Picker("Month", selection: $selectedMonth) {
                                             ForEach(months, id: \.self) { month in
                                                 Text(monthName(for: month)).tag(month)
                                             }
                                         }
+                                        Divider()
+                                        Picker("Year", selection: $selectedYear) {
+                                            ForEach(snapshot.availableYears, id: \.self) { year in
+                                                Text(String(year)).tag(year)
+                                            }
+                                        }
                                     } label: {
                                         HStack(spacing: 4) {
-                                            Text(monthName(for: selectedMonth))
+                                            Text("\(monthAbbrev(selectedMonth)) \(String(selectedYear))")
                                                 .font(.system(size: 12, weight: .bold))
                                             Image(systemName: "chevron.down")
                                                 .font(.caption2)
@@ -784,9 +914,69 @@ struct PassiveIncomeView: View {
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 6)
-                                        .background(AppTheme.accentSecondary)
+                                        .background(AppTheme.accent)
                                         .clipShape(Capsule())
                                     }
+
+                                    Button {
+                                        shiftMonth(by: 1)
+                                    } label: {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .frame(width: 28, height: 28)
+                                            .background(AppTheme.accent.opacity(0.14))
+                                            .foregroundStyle(AppTheme.accent)
+                                            .clipShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            } else if selectedPeriodType == .yearly {
+                                HStack(spacing: 4) {
+                                    Button {
+                                        selectedYear -= 1
+                                        selectedTrendLabel = nil
+                                    } label: {
+                                        Image(systemName: "chevron.left")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .frame(width: 28, height: 28)
+                                            .background(AppTheme.accent.opacity(0.14))
+                                            .foregroundStyle(AppTheme.accent)
+                                            .clipShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Menu {
+                                        Picker("Year", selection: $selectedYear) {
+                                            ForEach(snapshot.availableYears, id: \.self) { year in
+                                                Text(String(year)).tag(year)
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text("Year: \(String(selectedYear))")
+                                                .font(.system(size: 12, weight: .bold))
+                                            Image(systemName: "chevron.down")
+                                                .font(.caption2)
+                                        }
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(AppTheme.accent)
+                                        .clipShape(Capsule())
+                                    }
+
+                                    Button {
+                                        selectedYear += 1
+                                        selectedTrendLabel = nil
+                                    } label: {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .frame(width: 28, height: 28)
+                                            .background(AppTheme.accent.opacity(0.14))
+                                            .foregroundStyle(AppTheme.accent)
+                                            .clipShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                             
@@ -967,8 +1157,8 @@ struct PassiveIncomeView: View {
                 }
                 .padding(.horizontal, 20)
                 
-                // MARK: - Consolidated Passive Income Analytics (Banking + Investments)
-                if !bankIncomeEntries.isEmpty || !snapshot.allPassiveTx.isEmpty {
+                // MARK: - Consolidated Passive Income Analytics (Lifetime Only)
+                if selectedPeriodType == .lifetime && (!bankIncomeEntries.isEmpty || !snapshot.allPassiveTx.isEmpty) {
                     ConsolidatedPassiveIncomeSection(
                         bankEntries: bankIncomeEntries,
                         assetTransactions: snapshot.allPassiveTx,
@@ -977,13 +1167,13 @@ struct PassiveIncomeView: View {
                     .padding(.horizontal, 20)
                 }
                 
-                // MARK: - Visual Bar Chart Insights
+                // MARK: - Visual Bar Chart Insights (Yearly & Lifetime)
                 if selectedPeriodType == .yearly || selectedPeriodType == .lifetime {
                     incomeTrendChartView(chartData: snapshot.trendChartData)
                         .padding(.horizontal, 20)
                 }
                 
-                // MARK: - Matrix Grid & Categorized Breakdown
+                // MARK: - Matrix Grid & Categorized / Calendar Breakdown
                 if selectedPeriodType == .yearly {
                     let yearlyRows = snapshot.yearlyRows
                     if yearlyRows.isEmpty {
@@ -1009,23 +1199,44 @@ struct PassiveIncomeView: View {
                         lifetimeIncomeGridView(rows: lifetimeRows, startYear: snapshot.startingYear)
                     }
                 } else {
-                    // Monthly / Custom Breakdown
-                    if data.categories.isEmpty && snapshot.periodBankEntries.isEmpty {
-                        ContentUnavailableView(
-                            selectedPeriodType == .custom ? "No Income in Selected Range" : "No Income in \(monthName(for: selectedMonth))",
-                            systemImage: "banknote",
-                            description: Text(selectedPeriodType == .custom
-                                ? "No dividend or interest payments were logged between \(customStartDate.formatted(date: .abbreviated, time: .omitted)) and \(customEndDate.formatted(date: .abbreviated, time: .omitted))."
-                                : "No dividend or interest payments were logged for \(monthName(for: selectedMonth)) \(selectedYear).")
-                        )
-                        .padding(.vertical, 30)
-                    } else {
-                        if !snapshot.periodBankEntries.isEmpty {
-                            bankInterestSummaryCard(entries: snapshot.periodBankEntries)
-                                .padding(.horizontal, 20)
+                    // Monthly Toggle (Category/Asset Breakdown vs Calendar View)
+                    if selectedPeriodType == .monthly {
+                        Picker("Monthly View", selection: $monthlyViewMode) {
+                            ForEach(MonthlyViewMode.allCases) { mode in
+                                Label(mode.rawValue, systemImage: mode == .calendar ? "calendar" : "list.bullet.rectangle")
+                                    .tag(mode)
+                            }
                         }
-                        if !data.categories.isEmpty {
-                            monthlyIncomeListView(categories: data.categories)
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 20)
+                    }
+
+                    if selectedPeriodType == .monthly && monthlyViewMode == .calendar {
+                        monthlyCalendarSection(
+                            itemsByDay: snapshot.calendarItemsByDay,
+                            monthTotal: data.totalIncome,
+                            totalCount: data.totalCount
+                        )
+                        .padding(.horizontal, 20)
+                    } else {
+                        // Monthly / Custom Breakdown
+                        if data.categories.isEmpty && snapshot.periodBankEntries.isEmpty {
+                            ContentUnavailableView(
+                                selectedPeriodType == .custom ? "No Income in Selected Range" : "No Income in \(monthName(for: selectedMonth))",
+                                systemImage: "banknote",
+                                description: Text(selectedPeriodType == .custom
+                                    ? "No dividend or interest payments were logged between \(customStartDate.formatted(date: .abbreviated, time: .omitted)) and \(customEndDate.formatted(date: .abbreviated, time: .omitted))."
+                                    : "No dividend or interest payments were logged for \(monthName(for: selectedMonth)) \(selectedYear).")
+                            )
+                            .padding(.vertical, 30)
+                        } else {
+                            if !snapshot.periodBankEntries.isEmpty {
+                                bankInterestSummaryCard(entries: snapshot.periodBankEntries)
+                                    .padding(.horizontal, 20)
+                            }
+                            if !data.categories.isEmpty {
+                                monthlyIncomeListView(categories: data.categories)
+                            }
                         }
                     }
                 }
@@ -1043,6 +1254,17 @@ struct PassiveIncomeView: View {
             .padding(.vertical)
         }
         .navigationTitle("Passive Income")
+        .onChange(of: selectedPeriodType) { _, _ in
+            selectedTrendLabel = nil
+            selectedCalendarDay = nil
+        }
+        .onChange(of: selectedYear) { _, _ in
+            selectedTrendLabel = nil
+            selectedCalendarDay = nil
+        }
+        .onChange(of: selectedMonth) { _, _ in
+            selectedCalendarDay = nil
+        }
         .sheet(isPresented: $showLogIncomeSheet) {
             LogIncomeFormSheet()
         }
@@ -1050,49 +1272,420 @@ struct PassiveIncomeView: View {
             CategoryPassiveIncomeRulesSheet()
         }
     }
-    
-    // MARK: - Bar Chart Trend View
+
+    private func shiftMonth(by delta: Int) {
+        let comps = DateComponents(year: selectedYear, month: selectedMonth, day: 1)
+        guard let base = Calendar.current.date(from: comps),
+              let next = Calendar.current.date(byAdding: .month, value: delta, to: base) else { return }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            selectedYear = Calendar.current.component(.year, from: next)
+            selectedMonth = Calendar.current.component(.month, from: next)
+            selectedCalendarDay = nil
+        }
+    }
+
+    // MARK: - Monthly Calendar View
+
     @ViewBuilder
-    private func incomeTrendChartView(chartData: [(label: String, amount: Double)]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(selectedPeriodType == .yearly ? "Monthly Passive Income Trend (\(selectedYear))" : "Lifetime Income Growth Trend")
-                    .font(.system(size: 13, weight: .bold))
-                Spacer()
-            }
-            
-            let maxVal = max(1.0, chartData.map { $0.amount }.max() ?? 1.0)
-            
-            HStack(alignment: .bottom, spacing: 8) {
-                ForEach(chartData.indices, id: \.self) { idx in
-                    let item = chartData[idx]
-                    let heightRatio = min(1.0, max(0.05, item.amount / maxVal))
-                    
-                    VStack(spacing: 4) {
-                        if item.amount > 0 {
-                            Text(displayInINR ? "₹\(item.amount.formattedCompact)" : item.amount.formattedCompact)
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(AppTheme.profit)
-                                .lineLimit(1)
+    private func monthlyCalendarSection(
+        itemsByDay: [Int: [CalendarIncomeItem]],
+        monthTotal: Double,
+        totalCount: Int
+    ) -> some View {
+        let calendar = Calendar.current
+        let currencyCode = displayInINR ? "INR" : "USD"
+        let currencyPrefix = displayInINR ? "₹" : ""
+        let firstOfMonth = calendar.date(from: DateComponents(year: selectedYear, month: selectedMonth, day: 1)) ?? Date()
+        let daysInMonth = (calendar.range(of: .day, in: .month, for: firstOfMonth)?.count) ?? 30
+        let firstWeekday = calendar.component(.weekday, from: firstOfMonth) // 1 = Sun ... 7 = Sat
+        let leadingEmptyDays = max(0, firstWeekday - 1)
+        let totalSlots = ((leadingEmptyDays + daysInMonth + 6) / 7) * 7
+        let weekdayHeaders = calendar.veryShortWeekdaySymbols.isEmpty
+            ? ["S", "M", "T", "W", "T", "F", "S"]
+            : calendar.shortWeekdaySymbols
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 5), count: 7)
+        let todayComps = calendar.dateComponents([.year, .month, .day], from: Date())
+        let isCurrentMonth = (todayComps.year == selectedYear && todayComps.month == selectedMonth)
+        let activeDaysCount = itemsByDay.values.filter { !$0.isEmpty }.count
+
+        VStack(spacing: 14) {
+            VStack(spacing: 12) {
+                // Calendar Header with Left / Right Month Steppers
+                HStack {
+                    Button {
+                        shiftMonth(by: -1)
+                    } label: {
+                        Image(systemName: "chevron.left.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    VStack(spacing: 2) {
+                        Text("\(monthName(for: selectedMonth)) \(String(selectedYear))")
+                            .font(.headline)
+                        Text(activeDaysCount == 0
+                             ? "No passive income dates"
+                             : "\(activeDaysCount) payout day\(activeDaysCount == 1 ? "" : "s") · \(totalCount) entries")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        shiftMonth(by: 1)
+                    } label: {
+                        Image(systemName: "chevron.right.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Weekday Header Row
+                LazyVGrid(columns: columns, spacing: 6) {
+                    ForEach(weekdayHeaders.indices, id: \.self) { idx in
+                        Text(weekdayHeaders[idx].uppercased())
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+
+                // Calendar Date Grid
+                LazyVGrid(columns: columns, spacing: 6) {
+                    ForEach(0..<totalSlots, id: \.self) { slot in
+                        let dayNum = slot - leadingEmptyDays + 1
+                        if dayNum < 1 || dayNum > daysInMonth {
+                            Color.clear
+                                .frame(height: 52)
+                        } else {
+                            let dayItems = itemsByDay[dayNum] ?? []
+                            let daySum = dayItems.reduce(0.0) { $0 + $1.amountDisplay }
+                            let isSelected = selectedCalendarDay == dayNum
+                            let isToday = isCurrentMonth && todayComps.day == dayNum
+
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    if selectedCalendarDay == dayNum {
+                                        selectedCalendarDay = nil
+                                    } else {
+                                        selectedCalendarDay = dayNum
+                                    }
+                                }
+                            } label: {
+                                VStack(spacing: 3) {
+                                    Text("\(dayNum)")
+                                        .font(.system(size: 12, weight: (isSelected || daySum > 0) ? .bold : .medium))
+                                        .foregroundStyle(isSelected ? .white : (isToday ? AppTheme.accent : .primary))
+
+                                    if daySum > 0 {
+                                        Text("\(currencyPrefix)\(daySum.formattedCompact(currencyCode: currencyCode))")
+                                            .font(.system(size: 9, weight: .bold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundStyle(isSelected ? .white : AppTheme.profit)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.6)
+                                    } else {
+                                        Text("—")
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 52)
+                                .padding(.horizontal, 2)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .fill(
+                                            isSelected
+                                                ? AppTheme.accent
+                                                : (daySum > 0
+                                                   ? AppTheme.profit.opacity(0.12)
+                                                   : Color(.secondarySystemGroupedBackground))
+                                        )
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(
+                                            isSelected
+                                                ? AppTheme.accent
+                                                : (isToday
+                                                   ? AppTheme.accent.opacity(0.65)
+                                                   : (daySum > 0 ? AppTheme.profit.opacity(0.35) : Color.clear)),
+                                            lineWidth: isSelected || isToday ? 1.5 : 1
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
                         }
-                        
-                        GeometryReader { geo in
-                            VStack {
+                    }
+                }
+
+                Divider()
+
+                // Total for the Month Footer
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("TOTAL FOR \(monthName(for: selectedMonth).uppercased()) \(String(selectedYear))")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        Text("\(totalCount) receipt\(totalCount == 1 ? "" : "s") across \(activeDaysCount) active day\(activeDaysCount == 1 ? "" : "s")")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("\(currencyPrefix)\(monthTotal.formattedComma)")
+                        .font(.title3.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(monthTotal > 0 ? AppTheme.profit : .secondary)
+                }
+            }
+            .modifier(AppTheme.cardStyle())
+
+            // Selected Date Details Panel
+            if let chosenDay = selectedCalendarDay {
+                let dayDate = calendar.date(from: DateComponents(year: selectedYear, month: selectedMonth, day: chosenDay)) ?? firstOfMonth
+                let dayItems = itemsByDay[chosenDay] ?? []
+                let dayTotal = dayItems.reduce(0.0) { $0 + $1.amountDisplay }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(dayDate.formatted(date: .complete, time: .omitted))
+                                .font(.subheadline.weight(.bold))
+                            Text("\(dayItems.count) payout\(dayItems.count == 1 ? "" : "s") on this date")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("\(currencyPrefix)\(dayTotal.formattedComma)")
+                            .font(.headline.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(dayTotal > 0 ? AppTheme.profit : .secondary)
+                        Button {
+                            withAnimation { selectedCalendarDay = nil }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Divider()
+
+                    if dayItems.isEmpty {
+                        Text("No passive income payouts recorded on \(dayDate.formatted(date: .abbreviated, time: .omitted)).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(dayItems) { item in
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: item.isBankEntry ? "building.columns.fill" : "chart.line.uptrend.xyaxis")
+                                    .font(.caption)
+                                    .foregroundStyle(item.isBankEntry ? AppTheme.accent : AppTheme.profit)
+                                    .frame(width: 26, height: 26)
+                                    .background((item.isBankEntry ? AppTheme.accent : AppTheme.profit).opacity(0.12))
+                                    .clipShape(Circle())
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(item.title)
+                                            .font(.subheadline.weight(.semibold))
+                                        Text(item.typeBadge)
+                                            .font(.system(size: 9, weight: .bold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background((item.isBankEntry ? AppTheme.accent : AppTheme.profit).opacity(0.14))
+                                            .foregroundStyle(item.isBankEntry ? AppTheme.accent : AppTheme.profit)
+                                            .clipShape(Capsule())
+                                    }
+                                    Text(item.subtitle)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+
                                 Spacer()
-                                RoundedRectangle(cornerRadius: 4)
-                                    .fill(item.amount > 0 ? AppTheme.profitGradient : LinearGradient(colors: [Color.gray.opacity(0.2)], startPoint: .top, endPoint: .bottom))
-                                    .frame(height: max(4, geo.size.height * CGFloat(heightRatio)))
+
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text("\(currencyPrefix)\(item.amountDisplay.formattedComma)")
+                                        .font(.subheadline.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.profit)
+                                    if let nativeText = item.nativeAmountText {
+                                        Text(nativeText)
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if let tds = item.tdsAmount {
+                                        Text("TDS: ₹\(tds.formattedComma)")
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(AppTheme.warning)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                            if item.id != dayItems.last?.id {
+                                Divider()
                             }
                         }
-                        .frame(height: 90)
-                        
-                        Text(item.label)
-                            .font(.system(size: 9, weight: .semibold))
+                    }
+                }
+                .modifier(AppTheme.cardStyle())
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.tap.fill")
+                        .foregroundStyle(AppTheme.accent)
+                    Text("Tap any date in the calendar to view what passive income arrived on that day.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(AppTheme.cardStyle())
+            }
+        }
+    }
+    
+    // MARK: - Interactive Bar Chart Trend View (Yearly & Lifetime)
+    @ViewBuilder
+    private func incomeTrendChartView(chartData: [TrendChartPoint]) -> some View {
+        let currencyCode = displayInINR ? "INR" : "USD"
+        let currencyPrefix = displayInINR ? "₹" : ""
+        let selectedPoint = chartData.first { $0.label == selectedTrendLabel }
+        let chartTotal = chartData.reduce(0.0) { $0 + $1.amount }
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(selectedPeriodType == .yearly ? "Monthly Passive Income Trend (\(selectedYear))" : "Lifetime Income Growth Trend")
+                        .font(.headline)
+                    Text(selectedPoint == nil
+                         ? "Tap or drag across any \(selectedPeriodType == .yearly ? "month" : "year") bar to inspect details"
+                         : "Showing \(selectedPoint!.fullLabel)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if selectedPoint != nil {
+                    Button("Clear") {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            selectedTrendLabel = nil
+                        }
+                    }
+                    .font(.caption.weight(.bold))
+                }
+            }
+
+            // Selected Tooltip / Summary Banner
+            if let pt = selectedPoint {
+                let sharePct = chartTotal > 0 ? (pt.amount / chartTotal) * 100.0 : 0.0
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(pt.fullLabel)
+                            .font(.subheadline.weight(.bold))
+                        Text("\(pt.count) payout\(pt.count == 1 ? "" : "s") · \(sharePct.formatted2)% of \(selectedPeriodType == .yearly ? "year" : "lifetime")")
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text("\(currencyPrefix)\(pt.amount.formattedComma)")
+                            .font(.subheadline.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.profit)
+                        HStack(spacing: 6) {
+                            if pt.dividendAmount > 0 {
+                                Text("Div: \(currencyPrefix)\(pt.dividendAmount.formattedCompact(currencyCode: currencyCode))")
+                                    .foregroundStyle(AppTheme.profit)
+                            }
+                            if pt.interestAmount > 0 {
+                                Text("Int: \(currencyPrefix)\(pt.interestAmount.formattedCompact(currencyCode: currencyCode))")
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                            if pt.otherAmount > 0 {
+                                Text("Other: \(currencyPrefix)\(pt.otherAmount.formattedCompact(currencyCode: currencyCode))")
+                                    .foregroundStyle(AppTheme.warning)
+                            }
+                        }
+                        .font(.system(size: 10, weight: .semibold))
+                    }
+                }
+                .padding(10)
+                .background(AppTheme.profit.opacity(0.1))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.profit.opacity(0.35), lineWidth: 1))
+            }
+
+            Chart(chartData) { pt in
+                let isSelected = selectedTrendLabel == pt.label
+                BarMark(
+                    x: .value(selectedPeriodType == .yearly ? "Month" : "Year", pt.label),
+                    y: .value("Income", pt.amount)
+                )
+                .foregroundStyle(
+                    isSelected
+                        ? AnyShapeStyle(AppTheme.accent)
+                        : AnyShapeStyle(pt.amount > 0 ? AppTheme.profitGradient : LinearGradient(colors: [Color.gray.opacity(0.22)], startPoint: .top, endPoint: .bottom))
+                )
+                .opacity((selectedTrendLabel == nil || isSelected) ? 1.0 : 0.45)
+                .cornerRadius(5)
+
+                if let chosen = selectedPoint, chosen.label == pt.label {
+                    RuleMark(x: .value("Selected", chosen.label))
+                        .foregroundStyle(AppTheme.accent.opacity(0.45))
+                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                        .annotation(
+                            position: .top,
+                            spacing: 6,
+                            overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
+                        ) {
+                            VStack(spacing: 1) {
+                                Text(chosen.label)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                                Text("\(currencyPrefix)\(chosen.amount.formattedCompact(currencyCode: currencyCode))")
+                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(AppTheme.profit)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.ultraThinMaterial)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+                        }
+                }
+            }
+            .chartXSelection(value: $selectedTrendLabel)
+            .chartYAxis {
+                AxisMarks { val in
+                    AxisGridLine()
+                    if let d = val.as(Double.self) {
+                        AxisValueLabel {
+                            Text(d.formattedCompactChart(currencyCode: currencyCode))
+                                .font(.caption2)
+                        }
                     }
                 }
             }
-            .frame(height: 125)
+            .chartXAxis {
+                AxisMarks { val in
+                    AxisValueLabel {
+                        if let s = val.as(String.self) {
+                            Text(s)
+                                .font(.system(size: 10, weight: s == selectedTrendLabel ? .bold : .regular))
+                                .foregroundStyle(s == selectedTrendLabel ? AppTheme.accent : .secondary)
+                        }
+                    }
+                }
+            }
+            .frame(height: 215)
         }
         .modifier(AppTheme.cardStyle())
     }
