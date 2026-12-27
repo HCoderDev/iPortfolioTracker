@@ -5,12 +5,15 @@
 
 import SwiftUI
 import SwiftData
+import Charts
 
 struct PortfolioFlowsView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Category.name) private var categories: [Category]
     @Query private var transactions: [AssetTransaction]
     @Query(sort: \Currency.code) private var currencies: [Currency]
+    @Query(sort: \BankTransaction.transactionDate, order: .reverse) private var bankTransactions: [BankTransaction]
+    @Query(sort: \ExpenseEntry.expenseDate, order: .reverse) private var expenseEntries: [ExpenseEntry]
     
     enum PeriodType: String, CaseIterable, Identifiable {
         case monthly = "Monthly"
@@ -20,12 +23,21 @@ struct PortfolioFlowsView: View {
         var id: String { self.rawValue }
     }
     
+    enum LifetimeChartMetric: String, CaseIterable, Identifiable {
+        case newInflows = "New Inflows"
+        case netFlow = "Net Flow"
+        var id: String { rawValue }
+    }
+
     @State private var selectedPeriodType: PeriodType = .monthly
     @State private var selectedYear: Int = Calendar.current.component(.year, from: Date())
     @State private var selectedMonth: Int = Calendar.current.component(.month, from: Date())
     @State private var customStartDate: Date = Calendar.current.date(byAdding: .month, value: -1, to: Date()) ?? Date()
     @State private var customEndDate: Date = Date()
     @State private var displayInINR: Bool = true
+    @State private var lifetimeChartMetric: LifetimeChartMetric = .newInflows
+    @State private var showMarkSalarySheet: Bool = false
+    @State private var showSavingsBreakdownDetails: Bool = false
     
     private static let monthSymbolsList: [String] = DateFormatter().monthSymbols
     private static let shortMonthSymbolsList: [String] = DateFormatter().shortMonthSymbols
@@ -68,13 +80,19 @@ struct PortfolioFlowsView: View {
     // Set of category IDs that are expanded
     @State private var expandedCategories: Set<PersistentIdentifier> = []
     
-    // Available years based on transactions, fallback to recent years
+    // Available years based on transactions, salary, and expenses
     var availableYears: [Int] {
         let calendar = Calendar.current
         let currentYear = calendar.component(.year, from: Date())
         var uniqueYears: Set<Int> = [currentYear]
         for tx in transactions where tx.asset?.holdingType.isNonUnitized == false {
             uniqueYears.insert(calendar.component(.year, from: tx.date))
+        }
+        for btx in bankTransactions where btx.isSalaryCredit {
+            uniqueYears.insert(calendar.component(.year, from: btx.transactionDate))
+        }
+        for exp in expenseEntries {
+            uniqueYears.insert(calendar.component(.year, from: exp.expenseDate))
         }
         return uniqueYears.sorted(by: >)
     }
@@ -159,9 +177,13 @@ struct PortfolioFlowsView: View {
         let id: PersistentIdentifier
         let name: String
         let currencyCode: String
+        let yearlyNewInvested: [Int: Double]
+        let yearlyWithdrawn: [Int: Double]
         let yearlyNetFlows: [Int: Double]
         let yearlyRebalanced: [Int: Double]
         let yearlyTradeCounts: [Int: (buy: Int, sell: Int, rebal: Int)]
+        let overallNewInvested: Double
+        let overallWithdrawn: Double
         let overallNetFlow: Double
         let overallRebalanced: Double
         let overallBuyCount: Int
@@ -173,9 +195,13 @@ struct PortfolioFlowsView: View {
     struct LifetimeAssetFlowRow: Identifiable {
         let id: String
         let name: String
+        let yearlyNewInvested: [Int: Double]
+        let yearlyWithdrawn: [Int: Double]
         let yearlyNetFlows: [Int: Double]
         let yearlyRebalanced: [Int: Double]
         let yearlyTradeCounts: [Int: (buy: Int, sell: Int, rebal: Int)]
+        let overallNewInvested: Double
+        let overallWithdrawn: Double
         let overallNetFlow: Double
         let overallRebalanced: Double
         let overallBuyCount: Int
@@ -290,12 +316,16 @@ struct PortfolioFlowsView: View {
                 let buckets = assetYearlyBuckets[assetID] ?? [:]
                 let tot = assetTotals[assetID] ?? (0, 0, 0, 0, 0, 0)
 
+                var assetYearlyNewInv: [Int: Double] = [:]
+                var assetYearlyWithdrawn: [Int: Double] = [:]
                 var assetYearlyNet: [Int: Double] = [:]
                 var assetYearlyRebalanced: [Int: Double] = [:]
                 var assetYearlyCounts: [Int: (buy: Int, sell: Int, rebal: Int)] = [:]
                 for year in yearsRange {
                     let b = buckets[year] ?? (0, 0, 0, 0, 0, 0)
                     let newInv = max(0.0, b.invested - b.rebalanced)
+                    assetYearlyNewInv[year] = newInv
+                    assetYearlyWithdrawn[year] = b.withdrawn
                     assetYearlyNet[year] = newInv - b.withdrawn
                     assetYearlyRebalanced[year] = b.rebalanced
                     assetYearlyCounts[year] = (b.buy, b.sell, b.rebal)
@@ -307,9 +337,13 @@ struct PortfolioFlowsView: View {
                     assetRows.append(LifetimeAssetFlowRow(
                         id: "\(assetID)",
                         name: asset.name,
+                        yearlyNewInvested: assetYearlyNewInv,
+                        yearlyWithdrawn: assetYearlyWithdrawn,
                         yearlyNetFlows: assetYearlyNet,
                         yearlyRebalanced: assetYearlyRebalanced,
                         yearlyTradeCounts: assetYearlyCounts,
+                        overallNewInvested: overallNewInv,
+                        overallWithdrawn: tot.cashedOut,
                         overallNetFlow: overallNet,
                         overallRebalanced: tot.rebalAmt,
                         overallBuyCount: tot.buy,
@@ -319,12 +353,15 @@ struct PortfolioFlowsView: View {
                 }
             }
 
+            var categoryYearlyNewInv: [Int: Double] = [:]
             var categoryYearlyNet: [Int: Double] = [:]
             for year in yearsRange {
                 let inv = categoryYearlyInvested[year] ?? 0.0
                 let reb = categoryYearlyRebalanced[year] ?? 0.0
                 let wdr = categoryYearlyWithdrawn[year] ?? 0.0
-                categoryYearlyNet[year] = max(0.0, inv - reb) - wdr
+                let newInv = max(0.0, inv - reb)
+                categoryYearlyNewInv[year] = newInv
+                categoryYearlyNet[year] = newInv - wdr
                 if categoryYearlyCounts[year] == nil {
                     categoryYearlyCounts[year] = (0, 0, 0)
                 }
@@ -340,9 +377,13 @@ struct PortfolioFlowsView: View {
                     id: category.persistentModelID,
                     name: category.name,
                     currencyCode: category.currencyCode,
+                    yearlyNewInvested: categoryYearlyNewInv,
+                    yearlyWithdrawn: categoryYearlyWithdrawn,
                     yearlyNetFlows: categoryYearlyNet,
                     yearlyRebalanced: categoryYearlyRebalanced,
                     yearlyTradeCounts: categoryYearlyCounts,
+                    overallNewInvested: catOverallNewInvested,
+                    overallWithdrawn: catOverallCashedOut,
                     overallNetFlow: categoryOverallNet,
                     overallRebalanced: catOverallRebalanced,
                     overallBuyCount: catTotalBuyCount,
@@ -691,6 +732,53 @@ struct PortfolioFlowsView: View {
         let currencySymbol = displayInINR ? "₹" : ""
         let data = flowsData
         
+        let savingsLine: String = {
+            switch selectedPeriodType {
+            case .monthly:
+                let m = BankingPortfolioIntegration.monthlySavingsMetric(
+                    year: selectedYear,
+                    month: selectedMonth,
+                    bankTransactions: bankTransactions,
+                    expenseEntries: expenseEntries
+                )
+                if let pct = m.savingsPercentage {
+                    return "- **Salary / Expenses / Savings %**: ₹\(m.salaryIncome.formattedComma) salary, ₹\(m.expensesTotal.formattedComma) expenses -> **\(pct.formatted2)% saved**"
+                }
+                return "- **Salary / Expenses / Savings %**: NA (Salary: ₹\(m.salaryIncome.formattedComma), Expenses logged: \(m.expenseCount))"
+            case .yearly:
+                let y = BankingPortfolioIntegration.yearlySavingsMetric(
+                    year: selectedYear,
+                    bankTransactions: bankTransactions,
+                    expenseEntries: expenseEntries
+                )
+                if let pct = y.savingsPercentage {
+                    return "- **Yearly Savings %** (\(y.coveredMonthCount) tracked month(s)): ₹\(y.coveredSalary.formattedComma) salary, ₹\(y.coveredExpenses.formattedComma) expenses -> **\(pct.formatted2)% saved**"
+                }
+                return "- **Yearly Savings %**: NA (no tracked month with both salary & expenses)"
+            case .lifetime:
+                let l = BankingPortfolioIntegration.lifetimeSavingsSummary(
+                    yearsRange: Array(startingYear...currentYear),
+                    bankTransactions: bankTransactions,
+                    expenseEntries: expenseEntries
+                )
+                if let pct = l.overallPercentage {
+                    return "- **Lifetime Savings %** (\(l.coveredMonths) tracked month(s)): ₹\(l.coveredSalary.formattedComma) salary, ₹\(l.coveredExpenses.formattedComma) expenses -> **\(pct.formatted2)% saved**"
+                }
+                return "- **Lifetime Savings %**: NA (no tracked month with both salary & expenses)"
+            case .custom:
+                let c = BankingPortfolioIntegration.customRangeSavingsMetric(
+                    startDate: customStartDate,
+                    endDate: customEndDate,
+                    bankTransactions: bankTransactions,
+                    expenseEntries: expenseEntries
+                )
+                if let pct = c.savingsPercentage {
+                    return "- **Period Savings %** (\(c.coveredMonths) tracked month(s)): ₹\(c.coveredSalary.formattedComma) salary, ₹\(c.coveredExpenses.formattedComma) expenses -> **\(pct.formatted2)% saved**"
+                }
+                return "- **Period Savings %**: NA"
+            }
+        }()
+
         var prompt = """
         # Portfolio Investment Inflows & Cash Flow Analysis Request
         
@@ -704,6 +792,7 @@ struct PortfolioFlowsView: View {
         - **Total Capital Withdrawn (Cashed Out)**: \(currencySymbol)\(data.totalWithdrawn.formattedComma)
         - **Net Cash Flow**: \(currencySymbol)\(data.totalNetFlow.formattedComma)
         - **Total Trade Activity**: \(data.totalBuyCount) BUYs, \(data.totalSellCount) SELLs (\(data.totalRebalancedCount) Rebalanced), \(data.totalDivCount) Dividend Entries
+        \(savingsLine)
         
         ## 2. Category & Asset Inflow Breakdown
         """
@@ -1031,6 +1120,9 @@ struct PortfolioFlowsView: View {
 
 
                 
+                // Savings Rate Card (Salary vs Expenses)
+                savingsRateCard
+
                 // Flows & Trade Activity Breakdown
 
                 if selectedPeriodType == .yearly {
@@ -1043,7 +1135,9 @@ struct PortfolioFlowsView: View {
                         )
                         .padding(.vertical, 40)
                     } else {
+                        yearlyCategoryBarChartCard(rows: yearlyRows)
                         yearlyInflowGridView(rows: yearlyRows)
+                        yearlyCategoryAccordions(rows: yearlyRows)
                     }
                 } else if selectedPeriodType == .lifetime {
                     let lifetimeRows = lifetimeFlowsData
@@ -1055,7 +1149,9 @@ struct PortfolioFlowsView: View {
                         )
                         .padding(.vertical, 40)
                     } else {
+                        lifetimeCategoryBarChartCard(rows: lifetimeRows)
                         lifetimeInflowGridView(rows: lifetimeRows)
+                        lifetimeCategoryAccordions(rows: lifetimeRows)
                     }
                 } else {
                     if data.categories.isEmpty {
@@ -1068,6 +1164,8 @@ struct PortfolioFlowsView: View {
                         )
                         .padding(.vertical, 40)
                     } else {
+                        monthlyInvestmentPieCard(categories: data.categories)
+
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Breakdown by Category & Asset")
                                 .font(.headline)
@@ -1304,6 +1402,13 @@ struct PortfolioFlowsView: View {
             }
         }
         .navigationTitle("Flows & Trade Activity")
+        .sheet(isPresented: $showMarkSalarySheet) {
+            MarkSalaryTransactionsSheet(
+                initialPeriodType: selectedPeriodType,
+                initialYear: selectedYear,
+                initialMonth: selectedMonth
+            )
+        }
     }
     
     private func toggleCategory(_ id: PersistentIdentifier) {
@@ -1334,26 +1439,36 @@ struct PortfolioFlowsView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
                     ForEach(rows) { row in
-                        HStack {
-                            Text(row.name)
-                                .font(.caption).fontWeight(.bold).foregroundStyle(AppTheme.accent)
-                                .lineLimit(1)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(width: leftColumnWidth, height: categoryRowHeight)
-                        .background(Color(.systemGray6))
-                        
-                        ForEach(row.assetRows) { assetRow in
-                            HStack {
-                                Text("  \(assetRow.name)")
-                                    .font(.caption2).foregroundStyle(.primary)
+                        Button {
+                            toggleCategory(row.id)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: expandedCategories.contains(row.id) ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(AppTheme.accent)
+                                Text(row.name)
+                                    .font(.caption).fontWeight(.bold).foregroundStyle(AppTheme.accent)
                                     .lineLimit(1)
                                 Spacer()
                             }
                             .padding(.horizontal, 8)
-                            .frame(width: leftColumnWidth, height: assetRowHeight)
-                            .background(Color(.systemBackground))
+                            .frame(width: leftColumnWidth, height: categoryRowHeight)
+                            .background(Color(.systemGray6))
+                        }
+                        .buttonStyle(.plain)
+                        
+                        if expandedCategories.contains(row.id) {
+                            ForEach(row.assetRows) { assetRow in
+                                HStack {
+                                    Text("  \(assetRow.name)")
+                                        .font(.caption2).foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 8)
+                                .frame(width: leftColumnWidth, height: assetRowHeight)
+                                .background(Color(.systemBackground))
+                            }
                         }
                     }
                 }
@@ -1410,37 +1525,39 @@ struct PortfolioFlowsView: View {
                         }
                     }
                     
-                    ForEach(row.assetRows) { assetRow in
-                        HStack(spacing: 0) {
-                            ForEach(months, id: \.self) { month in
-                                let val = assetRow.monthlyInflows[month] ?? 0.0
-                                let rebal = assetRow.monthlyRebalanced[month] ?? 0.0
-                                let counts = assetRow.monthlyTradeCounts[month] ?? (0, 0, 0)
-                                
-                                VStack(spacing: 1) {
-                                    Text(val > 0 ? val.formattedCompact : (rebal > 0 ? "-" : "-"))
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(val > 0 ? Color.primary : Color.gray)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.75)
+                    if expandedCategories.contains(row.id) {
+                        ForEach(row.assetRows) { assetRow in
+                            HStack(spacing: 0) {
+                                ForEach(months, id: \.self) { month in
+                                    let val = assetRow.monthlyInflows[month] ?? 0.0
+                                    let rebal = assetRow.monthlyRebalanced[month] ?? 0.0
+                                    let counts = assetRow.monthlyTradeCounts[month] ?? (0, 0, 0)
                                     
-                                    if rebal > 0 {
-                                        Text("R: \(rebal.formattedCompact)")
-                                            .font(.system(size: 8, weight: .bold))
-                                            .foregroundStyle(Color.purple)
+                                    VStack(spacing: 1) {
+                                        Text(val > 0 ? val.formattedCompact : (rebal > 0 ? "-" : "-"))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(val > 0 ? Color.primary : Color.gray)
                                             .lineLimit(1)
                                             .minimumScaleFactor(0.75)
+                                        
+                                        if rebal > 0 {
+                                            Text("R: \(rebal.formattedCompact)")
+                                                .font(.system(size: 8, weight: .bold))
+                                                .foregroundStyle(Color.purple)
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.75)
+                                        }
+                                        
+                                        if counts.buy > 0 || counts.sell > 0 {
+                                            Text("\(counts.buy)B/\(counts.sell)S")
+                                                .font(.system(size: 8, weight: .semibold))
+                                                .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
+                                                .lineLimit(1)
+                                        }
                                     }
-                                    
-                                    if counts.buy > 0 || counts.sell > 0 {
-                                        Text("\(counts.buy)B/\(counts.sell)S")
-                                            .font(.system(size: 8, weight: .semibold))
-                                            .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
-                                            .lineLimit(1)
-                                    }
+                                    .frame(width: scrollCellWidth, height: assetRowHeight)
+                                    .background(Color(.systemBackground))
                                 }
-                                .frame(width: scrollCellWidth, height: assetRowHeight)
-                                .background(Color(.systemBackground))
                             }
                         }
                     }
@@ -1486,26 +1603,28 @@ struct PortfolioFlowsView: View {
                         .frame(width: rightColumnWidth, height: categoryRowHeight)
                         .background(Color(.systemGray6))
                         
-                        ForEach(row.assetRows) { assetRow in
-                            VStack(spacing: 1) {
-                                Text(assetRow.yearTotal.formattedCompact)
-                                    .font(.caption).fontWeight(.semibold).foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                                if assetRow.yearRebalancedTotal > 0 {
-                                    Text("R: \(assetRow.yearRebalancedTotal.formattedCompact)")
-                                        .font(.system(size: 8, weight: .bold))
-                                        .foregroundStyle(Color.purple)
+                        if expandedCategories.contains(row.id) {
+                            ForEach(row.assetRows) { assetRow in
+                                VStack(spacing: 1) {
+                                    Text(assetRow.yearTotal.formattedCompact)
+                                        .font(.caption).fontWeight(.semibold).foregroundStyle(.primary)
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.75)
+                                    if assetRow.yearRebalancedTotal > 0 {
+                                        Text("R: \(assetRow.yearRebalancedTotal.formattedCompact)")
+                                            .font(.system(size: 8, weight: .bold))
+                                            .foregroundStyle(Color.purple)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.75)
+                                    }
+                                    Text("\(assetRow.yearBuyCount)B/\(assetRow.yearSellCount)S")
+                                        .font(.system(size: 8, weight: .semibold))
+                                        .foregroundStyle(assetRow.yearSellCount == 0 ? AppTheme.profit : Color.orange)
+                                        .lineLimit(1)
                                 }
-                                Text("\(assetRow.yearBuyCount)B/\(assetRow.yearSellCount)S")
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .foregroundStyle(assetRow.yearSellCount == 0 ? AppTheme.profit : Color.orange)
-                                    .lineLimit(1)
+                                .frame(width: rightColumnWidth, height: assetRowHeight)
+                                .background(Color(.systemBackground))
                             }
-                            .frame(width: rightColumnWidth, height: assetRowHeight)
-                            .background(Color(.systemBackground))
                         }
                     }
                 }
@@ -1515,11 +1634,25 @@ struct PortfolioFlowsView: View {
     
     @ViewBuilder
     private func yearlyInflowGridView(rows: [YearlyFlowRow]) -> some View {
+        let allExpanded = !rows.isEmpty && rows.allSatisfy { expandedCategories.contains($0.id) }
         VStack(alignment: .leading, spacing: 12) {
-            Text("Breakdown by Category & Asset (New Inflows & Rebalancing)")
-                .font(.headline)
-                .padding(.horizontal)
-                .padding(.top, 8)
+            HStack {
+                Text("Monthly Matrix by Category & Asset")
+                    .font(.headline)
+                Spacer()
+                Button(allExpanded ? "Collapse All" : "Expand All") {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        if allExpanded {
+                            for r in rows { expandedCategories.remove(r.id) }
+                        } else {
+                            for r in rows { expandedCategories.insert(r.id) }
+                        }
+                    }
+                }
+                .font(.caption.weight(.bold))
+            }
+            .padding(.horizontal)
+            .padding(.top, 8)
             
             HStack(spacing: 0) {
                 yearlyLeftColumn(rows: rows)
@@ -1552,26 +1685,36 @@ struct PortfolioFlowsView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
                     ForEach(rows) { row in
-                        HStack {
-                            Text(row.name)
-                                .font(.caption).fontWeight(.bold).foregroundStyle(AppTheme.accent)
-                                .lineLimit(1)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(width: leftColumnWidth, height: categoryRowHeight)
-                        .background(Color(.systemGray6))
-                        
-                        ForEach(row.assetRows) { assetRow in
-                            HStack {
-                                Text("  \(assetRow.name)")
-                                    .font(.caption2).foregroundStyle(.primary)
+                        Button {
+                            toggleCategory(row.id)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: expandedCategories.contains(row.id) ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(AppTheme.accent)
+                                Text(row.name)
+                                    .font(.caption).fontWeight(.bold).foregroundStyle(AppTheme.accent)
                                     .lineLimit(1)
                                 Spacer()
                             }
                             .padding(.horizontal, 8)
-                            .frame(width: leftColumnWidth, height: assetRowHeight)
-                            .background(Color(.systemBackground))
+                            .frame(width: leftColumnWidth, height: categoryRowHeight)
+                            .background(Color(.systemGray6))
+                        }
+                        .buttonStyle(.plain)
+                        
+                        if expandedCategories.contains(row.id) {
+                            ForEach(row.assetRows) { assetRow in
+                                HStack {
+                                    Text("  \(assetRow.name)")
+                                        .font(.caption2).foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 8)
+                                .frame(width: leftColumnWidth, height: assetRowHeight)
+                                .background(Color(.systemBackground))
+                            }
                         }
                     }
                 }
@@ -1628,37 +1771,39 @@ struct PortfolioFlowsView: View {
                         }
                     }
                     
-                    ForEach(row.assetRows) { assetRow in
-                        HStack(spacing: 0) {
-                            ForEach(yearsRange, id: \.self) { year in
-                                let val = assetRow.yearlyNetFlows[year] ?? 0.0
-                                let rebal = assetRow.yearlyRebalanced[year] ?? 0.0
-                                let counts = assetRow.yearlyTradeCounts[year] ?? (0, 0, 0)
-                                
-                                VStack(spacing: 1) {
-                                    Text(val != 0 ? val.formattedCompact : "-")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(val == 0 ? Color.gray : (val > 0 ? AppTheme.profit : AppTheme.loss))
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.75)
+                    if expandedCategories.contains(row.id) {
+                        ForEach(row.assetRows) { assetRow in
+                            HStack(spacing: 0) {
+                                ForEach(yearsRange, id: \.self) { year in
+                                    let val = assetRow.yearlyNetFlows[year] ?? 0.0
+                                    let rebal = assetRow.yearlyRebalanced[year] ?? 0.0
+                                    let counts = assetRow.yearlyTradeCounts[year] ?? (0, 0, 0)
                                     
-                                    if rebal > 0 {
-                                        Text("R: \(rebal.formattedCompact)")
-                                            .font(.system(size: 8, weight: .bold))
-                                            .foregroundStyle(Color.purple)
+                                    VStack(spacing: 1) {
+                                        Text(val != 0 ? val.formattedCompact : "-")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(val == 0 ? Color.gray : (val > 0 ? AppTheme.profit : AppTheme.loss))
                                             .lineLimit(1)
                                             .minimumScaleFactor(0.75)
+                                        
+                                        if rebal > 0 {
+                                            Text("R: \(rebal.formattedCompact)")
+                                                .font(.system(size: 8, weight: .bold))
+                                                .foregroundStyle(Color.purple)
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.75)
+                                        }
+                                        
+                                        if counts.buy > 0 || counts.sell > 0 {
+                                            Text("\(counts.buy)B/\(counts.sell)S")
+                                                .font(.system(size: 8, weight: .semibold))
+                                                .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
+                                                .lineLimit(1)
+                                        }
                                     }
-                                    
-                                    if counts.buy > 0 || counts.sell > 0 {
-                                        Text("\(counts.buy)B/\(counts.sell)S")
-                                            .font(.system(size: 8, weight: .semibold))
-                                            .foregroundStyle(counts.sell == 0 ? AppTheme.profit : (counts.rebal > 0 ? Color.purple : AppTheme.loss))
-                                            .lineLimit(1)
-                                    }
+                                    .frame(width: scrollCellWidth, height: assetRowHeight)
+                                    .background(Color(.systemBackground))
                                 }
-                                .frame(width: scrollCellWidth, height: assetRowHeight)
-                                .background(Color(.systemBackground))
                             }
                         }
                     }
@@ -1705,27 +1850,29 @@ struct PortfolioFlowsView: View {
                         .frame(width: rightColumnWidth, height: categoryRowHeight)
                         .background(Color(.systemGray6))
                         
-                        ForEach(row.assetRows) { assetRow in
-                            VStack(spacing: 1) {
-                                Text(assetRow.overallNetFlow.formattedCompact)
-                                    .font(.caption).fontWeight(.semibold)
-                                    .foregroundStyle(assetRow.overallNetFlow >= 0 ? AppTheme.profit : AppTheme.loss)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                                if assetRow.overallRebalanced > 0 {
-                                    Text("R: \(assetRow.overallRebalanced.formattedCompact)")
-                                        .font(.system(size: 8, weight: .bold))
-                                        .foregroundStyle(Color.purple)
+                        if expandedCategories.contains(row.id) {
+                            ForEach(row.assetRows) { assetRow in
+                                VStack(spacing: 1) {
+                                    Text(assetRow.overallNetFlow.formattedCompact)
+                                        .font(.caption).fontWeight(.semibold)
+                                        .foregroundStyle(assetRow.overallNetFlow >= 0 ? AppTheme.profit : AppTheme.loss)
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.75)
+                                    if assetRow.overallRebalanced > 0 {
+                                        Text("R: \(assetRow.overallRebalanced.formattedCompact)")
+                                            .font(.system(size: 8, weight: .bold))
+                                            .foregroundStyle(Color.purple)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.75)
+                                    }
+                                    Text("\(assetRow.overallBuyCount)B/\(assetRow.overallSellCount)S")
+                                        .font(.system(size: 8, weight: .semibold))
+                                        .foregroundStyle(assetRow.overallSellCount == 0 ? AppTheme.profit : Color.orange)
+                                        .lineLimit(1)
                                 }
-                                Text("\(assetRow.overallBuyCount)B/\(assetRow.overallSellCount)S")
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .foregroundStyle(assetRow.overallSellCount == 0 ? AppTheme.profit : Color.orange)
-                                    .lineLimit(1)
+                                .frame(width: rightColumnWidth, height: assetRowHeight)
+                                .background(Color(.systemBackground))
                             }
-                            .frame(width: rightColumnWidth, height: assetRowHeight)
-                            .background(Color(.systemBackground))
                         }
                     }
                 }
@@ -1738,12 +1885,26 @@ struct PortfolioFlowsView: View {
         let start = startingYear
         let end = currentYear
         let yearsRange = Array(start...end)
+        let allExpanded = !rows.isEmpty && rows.allSatisfy { expandedCategories.contains($0.id) }
         
         VStack(alignment: .leading, spacing: 12) {
-            Text("Lifetime Net Flows & Trade Activity (Decade View)")
-                .font(.headline)
-                .padding(.horizontal)
-                .padding(.top, 8)
+            HStack {
+                Text("Yearly Net Flows Matrix")
+                    .font(.headline)
+                Spacer()
+                Button(allExpanded ? "Collapse All" : "Expand All") {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        if allExpanded {
+                            for r in rows { expandedCategories.remove(r.id) }
+                        } else {
+                            for r in rows { expandedCategories.insert(r.id) }
+                        }
+                    }
+                }
+                .font(.caption.weight(.bold))
+            }
+            .padding(.horizontal)
+            .padding(.top, 8)
             
             HStack(spacing: 0) {
                 lifetimeLeftColumn(rows: rows)
@@ -1755,6 +1916,921 @@ struct PortfolioFlowsView: View {
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(.systemGray4), lineWidth: 1))
             .padding(.horizontal)
+        }
+    }
+
+    // MARK: - Savings Rate Card (Salary vs Expenses)
+
+    @ViewBuilder
+    private var savingsRateCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Savings Rate (Salary vs Expenses)", systemImage: "banknote.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+                    Text("Calculated where both Salary credit & Expense tracking exist")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    showMarkSalarySheet = true
+                } label: {
+                    Label("Mark Salary", systemImage: "briefcase.fill")
+                        .font(.caption2.weight(.bold))
+                }
+                .buttonStyle(.bordered)
+                .tint(.teal)
+                .controlSize(.mini)
+            }
+
+            Divider()
+
+            switch selectedPeriodType {
+            case .monthly:
+                let m = BankingPortfolioIntegration.monthlySavingsMetric(
+                    year: selectedYear,
+                    month: selectedMonth,
+                    bankTransactions: bankTransactions,
+                    expenseEntries: expenseEntries
+                )
+                HStack(spacing: 12) {
+                    savingsAmountBox(
+                        title: "Salary (\(monthAbbrev(selectedMonth)))",
+                        value: m.salaryIncome > 0 ? m.salaryIncome.formattedCompact(currencyCode: "INR") : "NA",
+                        sub: m.salaryCount > 0 ? "\(m.salaryCount) entry" : "Not marked",
+                        color: m.salaryIncome > 0 ? .teal : .secondary
+                    )
+                    savingsAmountBox(
+                        title: "Expenses",
+                        value: m.expenseCount > 0 ? m.expensesTotal.formattedCompact(currencyCode: "INR") : "NA",
+                        sub: m.expenseCount > 0 ? "\(m.expenseCount) entries" : "Not tracked",
+                        color: m.expenseCount > 0 ? AppTheme.warning : .secondary
+                    )
+                    savingsPercentageBox(pct: m.savingsPercentage)
+                }
+                if !m.hasValidComparisonData {
+                    Text(
+                        m.expenseCount == 0 && m.salaryIncome == 0
+                            ? "NA — No salary marked and no expenses tracked for \(monthName(for: selectedMonth)) \(selectedYear)."
+                            : (m.expenseCount == 0
+                               ? "NA — Expense tracking data does not exist for \(monthName(for: selectedMonth)) \(selectedYear)."
+                               : "NA — Tap \"Mark Salary\" to tag salary credit(s) for \(monthName(for: selectedMonth)) \(selectedYear).")
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                } else if let saved = m.netSavings {
+                    Text("Net Saved: ₹\(saved.formattedComma) out of ₹\(m.salaryIncome.formattedComma)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(saved >= 0 ? AppTheme.profit : AppTheme.loss)
+                }
+
+            case .yearly:
+                let y = BankingPortfolioIntegration.yearlySavingsMetric(
+                    year: selectedYear,
+                    bankTransactions: bankTransactions,
+                    expenseEntries: expenseEntries
+                )
+                HStack(spacing: 12) {
+                    savingsAmountBox(
+                        title: "Tracked Salary",
+                        value: y.coveredMonthCount > 0 ? y.coveredSalary.formattedCompact(currencyCode: "INR") : (y.totalSalaryInYear > 0 ? y.totalSalaryInYear.formattedCompact(currencyCode: "INR") : "NA"),
+                        sub: y.coveredMonthCount > 0 ? "\(y.coveredMonthCount) comparable mo" : (y.totalSalaryInYear > 0 ? "Full yr salary" : "None"),
+                        color: y.totalSalaryInYear > 0 ? .teal : .secondary
+                    )
+                    savingsAmountBox(
+                        title: "Tracked Expenses",
+                        value: y.coveredMonthCount > 0 ? y.coveredExpenses.formattedCompact(currencyCode: "INR") : "NA",
+                        sub: y.coveredMonthCount > 0 ? "\(y.coveredMonthCount) comparable mo" : "No tracked months",
+                        color: y.coveredMonthCount > 0 ? AppTheme.warning : .secondary
+                    )
+                    savingsPercentageBox(pct: y.savingsPercentage)
+                }
+
+                DisclosureGroup(
+                    isExpanded: $showSavingsBreakdownDetails,
+                    content: {
+                        VStack(spacing: 6) {
+                            ForEach(y.monthlyMetrics) { mm in
+                                HStack {
+                                    Text(monthAbbrev(mm.month))
+                                        .font(.caption.weight(.semibold))
+                                        .frame(width: 36, alignment: .leading)
+                                    Text(mm.salaryIncome > 0 ? "Sal: \(mm.salaryIncome.formattedCompact(currencyCode: "INR"))" : "Sal: NA")
+                                        .font(.caption2)
+                                        .foregroundStyle(mm.salaryIncome > 0 ? .primary : .secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(mm.expenseCount > 0 ? "Exp: \(mm.expensesTotal.formattedCompact(currencyCode: "INR"))" : "Exp: NA")
+                                        .font(.caption2)
+                                        .foregroundStyle(mm.expenseCount > 0 ? AppTheme.warning : .secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    savingsPill(pct: mm.savingsPercentage)
+                                }
+                                .padding(.vertical, 3)
+                                Divider()
+                            }
+                        }
+                        .padding(.top, 6)
+                    },
+                    label: {
+                        Text(
+                            y.hasValidComparisonData
+                                ? "Monthly Savings % (\(y.coveredMonthCount) of 12 months tracked)"
+                                : "Monthly Savings % (NA — No months with both salary & expenses in \(selectedYear))"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    }
+                )
+
+            case .lifetime:
+                let startYr = min(startingYear, currentYear)
+                let lifetime = BankingPortfolioIntegration.lifetimeSavingsSummary(
+                    yearsRange: Array(startYr...currentYear),
+                    bankTransactions: bankTransactions,
+                    expenseEntries: expenseEntries
+                )
+                HStack(spacing: 12) {
+                    savingsAmountBox(
+                        title: "Tracked Salary",
+                        value: lifetime.coveredMonths > 0 ? lifetime.coveredSalary.formattedCompact(currencyCode: "INR") : "NA",
+                        sub: lifetime.coveredMonths > 0 ? "\(lifetime.coveredMonths) tracked mo" : "No overlap",
+                        color: lifetime.coveredMonths > 0 ? .teal : .secondary
+                    )
+                    savingsAmountBox(
+                        title: "Tracked Expenses",
+                        value: lifetime.coveredMonths > 0 ? lifetime.coveredExpenses.formattedCompact(currencyCode: "INR") : "NA",
+                        sub: lifetime.coveredMonths > 0 ? "From tracked mo" : "Not tracked",
+                        color: lifetime.coveredMonths > 0 ? AppTheme.warning : .secondary
+                    )
+                    savingsPercentageBox(pct: lifetime.overallPercentage)
+                }
+
+                DisclosureGroup(
+                    isExpanded: $showSavingsBreakdownDetails,
+                    content: {
+                        VStack(spacing: 6) {
+                            ForEach(lifetime.yearly.sorted(by: { $0.year > $1.year })) { ym in
+                                HStack {
+                                    Text(String(ym.year))
+                                        .font(.caption.weight(.bold))
+                                        .frame(width: 44, alignment: .leading)
+                                    Text(ym.coveredMonthCount > 0 ? "Sal: \(ym.coveredSalary.formattedCompact(currencyCode: "INR"))" : (ym.totalSalaryInYear > 0 ? "Sal: \(ym.totalSalaryInYear.formattedCompact(currencyCode: "INR"))" : "Sal: NA"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(ym.coveredMonthCount > 0 ? "Exp: \(ym.coveredExpenses.formattedCompact(currencyCode: "INR"))" : "Exp: NA")
+                                        .font(.caption2)
+                                        .foregroundStyle(ym.coveredMonthCount > 0 ? AppTheme.warning : .secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    savingsPill(pct: ym.savingsPercentage)
+                                }
+                                .padding(.vertical, 3)
+                                Divider()
+                            }
+                        }
+                        .padding(.top, 6)
+                    },
+                    label: {
+                        Text(
+                            lifetime.coveredMonths > 0
+                                ? "Yearly Savings % (\(lifetime.coveredMonths) tracked month(s))"
+                                : "Yearly Savings % (NA — No tracked months yet)"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    }
+                )
+
+            case .custom:
+                let c = BankingPortfolioIntegration.customRangeSavingsMetric(
+                    startDate: customStartDate,
+                    endDate: customEndDate,
+                    bankTransactions: bankTransactions,
+                    expenseEntries: expenseEntries
+                )
+                HStack(spacing: 12) {
+                    savingsAmountBox(
+                        title: "Salary",
+                        value: c.coveredMonths > 0 ? c.coveredSalary.formattedCompact(currencyCode: "INR") : (c.rawSalary > 0 ? c.rawSalary.formattedCompact(currencyCode: "INR") : "NA"),
+                        sub: c.coveredMonths > 0 ? "\(c.coveredMonths) tracked mo" : (c.rawSalary > 0 ? "Period salary" : "Not marked"),
+                        color: c.rawSalary > 0 ? .teal : .secondary
+                    )
+                    savingsAmountBox(
+                        title: "Expenses",
+                        value: c.coveredMonths > 0 ? c.coveredExpenses.formattedCompact(currencyCode: "INR") : (c.expenseCount > 0 ? c.rawExpenses.formattedCompact(currencyCode: "INR") : "NA"),
+                        sub: c.expenseCount > 0 ? "\(c.expenseCount) entries" : "Not tracked",
+                        color: c.expenseCount > 0 ? AppTheme.warning : .secondary
+                    )
+                    savingsPercentageBox(pct: c.savingsPercentage)
+                }
+            }
+        }
+        .modifier(AppTheme.cardStyle())
+        .padding(.horizontal, 20)
+    }
+
+    private func savingsAmountBox(title: String, value: String, sub: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(value)
+                .font(.subheadline.weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(sub)
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func savingsPercentageBox(pct: Double?) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            Text("Saving %")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            if let pct {
+                Text("\(pct.formatted2)%")
+                    .font(.headline.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(pct >= 30 ? AppTheme.profit : (pct >= 0 ? AppTheme.warning : AppTheme.loss))
+                Text(pct >= 0 ? "of salary" : "overspent")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("NA")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(.secondary)
+                Text("Need both")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(minWidth: 74, alignment: .trailing)
+        .padding(8)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func savingsPill(pct: Double?) -> some View {
+        Group {
+            if let pct {
+                Text("\(pct.formatted2)%")
+                    .font(.caption2.weight(.bold))
+                    .monospacedDigit()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background((pct >= 30 ? AppTheme.profit : (pct >= 0 ? AppTheme.warning : AppTheme.loss)).opacity(0.15))
+                    .foregroundStyle(pct >= 30 ? AppTheme.profit : (pct >= 0 ? AppTheme.warning : AppTheme.loss))
+                    .clipShape(Capsule())
+            } else {
+                Text("NA")
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.secondary.opacity(0.14))
+                    .foregroundStyle(.secondary)
+                    .clipShape(Capsule())
+            }
+        }
+    }
+
+    // MARK: - Monthly / Custom Investment Allocation Pie Chart
+
+    @ViewBuilder
+    private func monthlyInvestmentPieCard(categories: [CategoryFlow]) -> some View {
+        let usesFreshInflows = categories.contains { $0.newInvested > 0 }
+        let slices: [PieSlice] = categories.compactMap { cf in
+            let v = usesFreshInflows ? cf.newInvested : cf.invested
+            return v > 0 ? PieSlice(label: cf.category.name, value: v) : nil
+        }
+        if !slices.isEmpty {
+            let periodDesc = selectedPeriodType == .monthly
+                ? "\(monthName(for: selectedMonth)) \(selectedYear)"
+                : "Selected Custom Period"
+            AllocationChartOrTableCard(
+                title: "Where Investments Went",
+                subtitle: "\(usesFreshInflows ? "New Capital Inflows" : "Gross Buys (Rebalanced)") · \(periodDesc)",
+                slices: slices,
+                currencyCode: displayInINR ? "INR" : (categories.first?.category.currencyCode ?? "INR"),
+                hintText: "Tap a category to expand its asset breakdown below",
+                onSelectSlice: { slice in
+                    if let match = categories.first(where: { $0.category.name == slice.label }) {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            _ = expandedCategories.insert(match.id)
+                        }
+                    }
+                }
+            )
+            .padding(.horizontal, 20)
+        }
+    }
+
+    // MARK: - Yearly & Lifetime Category Bar Charts
+
+    private struct CategoryBarDatum: Identifiable {
+        let id: String
+        let periodLabel: String
+        let categoryName: String
+        let value: Double
+    }
+
+    @ViewBuilder
+    private func yearlyCategoryBarChartCard(rows: [YearlyFlowRow]) -> some View {
+        let catNames = rows.map(\.name)
+        let points: [CategoryBarDatum] = months.flatMap { m -> [CategoryBarDatum] in
+            let label = monthAbbrev(m)
+            return rows.compactMap { row -> CategoryBarDatum? in
+                let val = row.monthlyInflows[m] ?? 0.0
+                guard val > 0 else { return nil }
+                return CategoryBarDatum(
+                    id: "\(m)|\(row.name)",
+                    periodLabel: label,
+                    categoryName: row.name,
+                    value: val
+                )
+            }
+        }
+        let currencyCode = displayInINR ? "INR" : (rows.first?.currencyCode ?? "INR")
+        let colorRange = catNames.enumerated().map { AppTheme.chartColors[$0.offset % AppTheme.chartColors.count] }
+
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Monthly Investments by Category (\(String(selectedYear)))")
+                    .font(.headline)
+                Text("New fresh inflows stacked across asset categories")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if points.isEmpty {
+                Text("No fresh buy inflows recorded in \(String(selectedYear)).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 12)
+            } else {
+                Chart(points) { pt in
+                    BarMark(
+                        x: .value("Month", pt.periodLabel),
+                        y: .value("Inflow", pt.value)
+                    )
+                    .foregroundStyle(by: .value("Category", pt.categoryName))
+                }
+                .chartForegroundStyleScale(domain: catNames, range: colorRange)
+                .chartXAxis {
+                    AxisMarks(values: months.map { monthAbbrev($0) }) { val in
+                        AxisValueLabel {
+                            if let s = val.as(String.self) {
+                                Text(s).font(.system(size: 10))
+                            }
+                        }
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks { val in
+                        AxisGridLine()
+                        if let d = val.as(Double.self) {
+                            AxisValueLabel {
+                                Text(d.formattedCompactChart(currencyCode: currencyCode))
+                                    .font(.caption2)
+                            }
+                        }
+                    }
+                }
+                .frame(height: 220)
+            }
+        }
+        .modifier(AppTheme.cardStyle())
+        .padding(.horizontal, 20)
+    }
+
+    @ViewBuilder
+    private func lifetimeCategoryBarChartCard(rows: [LifetimeFlowRow]) -> some View {
+        let start = startingYear
+        let end = currentYear
+        let yearsRange = start <= end ? Array(start...end) : [currentYear]
+        let catNames = rows.map(\.name)
+        let points: [CategoryBarDatum] = yearsRange.flatMap { yr -> [CategoryBarDatum] in
+            let label = String(yr)
+            return rows.compactMap { row -> CategoryBarDatum? in
+                let val: Double = lifetimeChartMetric == .newInflows
+                    ? (row.yearlyNewInvested[yr] ?? 0.0)
+                    : (row.yearlyNetFlows[yr] ?? 0.0)
+                guard abs(val) > 0.0001 else { return nil }
+                return CategoryBarDatum(
+                    id: "\(yr)|\(row.name)",
+                    periodLabel: label,
+                    categoryName: row.name,
+                    value: val
+                )
+            }
+        }
+        let currencyCode = displayInINR ? "INR" : (rows.first?.currencyCode ?? "INR")
+        let colorRange = catNames.enumerated().map { AppTheme.chartColors[$0.offset % AppTheme.chartColors.count] }
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Yearly Investments by Category")
+                        .font(.headline)
+                    Text("\(start) – \(end) across asset categories")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("Metric", selection: $lifetimeChartMetric) {
+                    ForEach(LifetimeChartMetric.allCases) { metric in
+                        Text(metric.rawValue).tag(metric)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 170)
+            }
+
+            if points.isEmpty {
+                Text("No inflows matching the selected metric across \(start)–\(end).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 12)
+            } else {
+                Chart(points) { pt in
+                    BarMark(
+                        x: .value("Year", pt.periodLabel),
+                        y: .value("Amount", pt.value)
+                    )
+                    .foregroundStyle(by: .value("Category", pt.categoryName))
+                }
+                .chartForegroundStyleScale(domain: catNames, range: colorRange)
+                .chartYAxis {
+                    AxisMarks { val in
+                        AxisGridLine()
+                        if let d = val.as(Double.self) {
+                            AxisValueLabel {
+                                Text(d.formattedCompactChart(currencyCode: currencyCode))
+                                    .font(.caption2)
+                            }
+                        }
+                    }
+                }
+                .frame(height: 220)
+            }
+        }
+        .modifier(AppTheme.cardStyle())
+        .padding(.horizontal, 20)
+    }
+
+    // MARK: - Yearly & Lifetime Category Accordions (Matching Monthly View)
+
+    @ViewBuilder
+    private func yearlyCategoryAccordions(rows: [YearlyFlowRow]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Breakdown by Category & Asset (\(String(selectedYear)))")
+                .font(.headline)
+                .padding(.horizontal)
+                .padding(.top, 8)
+
+            ForEach(rows) { row in
+                let code = displayInINR ? "INR" : row.currencyCode
+                VStack(spacing: 0) {
+                    Button {
+                        toggleCategory(row.id)
+                    } label: {
+                        VStack(spacing: 8) {
+                            HStack {
+                                Text(row.name)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                Text("(\(displayInINR ? "INR ₹" : row.currencyCode))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                HStack(spacing: 4) {
+                                    Text("\(row.yearBuyCount)B / \(row.yearSellCount)S")
+                                        .font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(row.yearSellCount == 0 ? AppTheme.profit.opacity(0.12) : Color.orange.opacity(0.12))
+                                        .foregroundStyle(row.yearSellCount == 0 ? AppTheme.profit : Color.orange)
+                                        .clipShape(Capsule())
+
+                                    if row.yearRebalancedTotal > 0 {
+                                        Text("Rebal")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Color.purple.opacity(0.15))
+                                            .foregroundStyle(Color.purple)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                Image(systemName: expandedCategories.contains(row.id) ? "chevron.up" : "chevron.down")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("New Inflows")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(row.yearTotal.formattedCompact(currencyCode: code))
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.accent)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                    Text("\(row.yearBuyCount) Buy Txs")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(AppTheme.profit)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                VStack(alignment: .center, spacing: 2) {
+                                    Text("Rebalanced")
+                                        .font(.caption2)
+                                        .foregroundStyle(row.yearRebalancedTotal > 0 ? Color.purple : .secondary)
+                                    Text(row.yearRebalancedTotal > 0 ? row.yearRebalancedTotal.formattedCompact(currencyCode: code) : "-")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(row.yearRebalancedTotal > 0 ? Color.purple : .secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                    Text("\(row.yearRebalCount) Rebal Sells")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(row.yearRebalCount > 0 ? Color.purple : .secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .center)
+
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text("Assets Active")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text("\(row.assetRows.count)")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("\(row.yearSellCount - row.yearRebalCount) Cash Sells")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle((row.yearSellCount - row.yearRebalCount) == 0 ? .secondary : AppTheme.loss)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                        }
+                        .padding(16)
+                        .background(Color(.systemGray6))
+                    }
+                    .buttonStyle(.plain)
+
+                    if expandedCategories.contains(row.id) {
+                        VStack(spacing: 0) {
+                            Divider()
+                            HStack {
+                                Text("Asset Name")
+                                    .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text("New Inflows")
+                                    .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text("Rebalanced")
+                                    .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text("Trades")
+                                    .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
+                                    .frame(width: 64, alignment: .trailing)
+                            }
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(Color(.systemGray6).opacity(0.5))
+
+                            ForEach(row.assetRows) { assetRow in
+                                Divider()
+                                HStack {
+                                    Text(assetRow.name)
+                                        .font(.footnote.weight(.semibold))
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(assetRow.yearTotal > 0 ? assetRow.yearTotal.formattedCompact(currencyCode: code) : "-")
+                                        .font(.caption)
+                                        .foregroundStyle(assetRow.yearTotal > 0 ? AppTheme.accent : .secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                        .frame(maxWidth: .infinity, alignment: .trailing)
+                                    Text(assetRow.yearRebalancedTotal > 0 ? assetRow.yearRebalancedTotal.formattedCompact(currencyCode: code) : "-")
+                                        .font(.caption)
+                                        .foregroundStyle(assetRow.yearRebalancedTotal > 0 ? Color.purple : .secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                        .frame(maxWidth: .infinity, alignment: .trailing)
+                                    Text("\(assetRow.yearBuyCount)B/\(assetRow.yearSellCount)S")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(assetRow.yearSellCount == 0 ? AppTheme.profit : Color.orange)
+                                        .frame(width: 64, alignment: .trailing)
+                                }
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                            }
+                        }
+                        .background(Color(.systemGray6).opacity(0.3))
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(.systemGray5), lineWidth: 1))
+                .padding(.horizontal)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func lifetimeCategoryAccordions(rows: [LifetimeFlowRow]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Breakdown by Category & Asset (Lifetime)")
+                .font(.headline)
+                .padding(.horizontal)
+                .padding(.top, 8)
+
+            ForEach(rows) { row in
+                let code = displayInINR ? "INR" : row.currencyCode
+                VStack(spacing: 0) {
+                    Button {
+                        toggleCategory(row.id)
+                    } label: {
+                        VStack(spacing: 8) {
+                            HStack {
+                                Text(row.name)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                Text("(\(displayInINR ? "INR ₹" : row.currencyCode))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                HStack(spacing: 4) {
+                                    Text("\(row.overallBuyCount)B / \(row.overallSellCount)S")
+                                        .font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(row.overallSellCount == 0 ? AppTheme.profit.opacity(0.12) : Color.orange.opacity(0.12))
+                                        .foregroundStyle(row.overallSellCount == 0 ? AppTheme.profit : Color.orange)
+                                        .clipShape(Capsule())
+
+                                    if row.overallRebalanced > 0 {
+                                        Text("Rebal")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Color.purple.opacity(0.15))
+                                            .foregroundStyle(Color.purple)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                Image(systemName: expandedCategories.contains(row.id) ? "chevron.up" : "chevron.down")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("New Inflows")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(row.overallNewInvested.formattedCompact(currencyCode: code))
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.accent)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                    Text("\(row.overallBuyCount) Buy Txs")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(AppTheme.profit)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                VStack(alignment: .center, spacing: 2) {
+                                    Text("Withdrawn")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(row.overallWithdrawn > 0 ? row.overallWithdrawn.formattedCompact(currencyCode: code) : "-")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(row.overallWithdrawn > 0 ? AppTheme.loss : .secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                    Text("\(row.overallSellCount - row.overallRebalCount) Cash Sells")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle((row.overallSellCount - row.overallRebalCount) == 0 ? .secondary : AppTheme.loss)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .center)
+
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text("Net Flow")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(row.overallNetFlow.formattedCompact(currencyCode: code))
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(row.overallNetFlow >= 0 ? AppTheme.profit : AppTheme.loss)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                    Text("\(row.assetRows.count) Assets")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                        }
+                        .padding(16)
+                        .background(Color(.systemGray6))
+                    }
+                    .buttonStyle(.plain)
+
+                    if expandedCategories.contains(row.id) {
+                        VStack(spacing: 0) {
+                            Divider()
+                            HStack {
+                                Text("Asset Name")
+                                    .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text("New Inflow")
+                                    .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text("Withdrawn")
+                                    .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text("Net Flow")
+                                    .font(.caption2).fontWeight(.bold).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(Color(.systemGray6).opacity(0.5))
+
+                            ForEach(row.assetRows) { assetRow in
+                                Divider()
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(assetRow.name)
+                                            .font(.footnote.weight(.semibold))
+                                            .lineLimit(1)
+                                        Text("\(assetRow.overallBuyCount)B / \(assetRow.overallSellCount)S")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(assetRow.overallSellCount == 0 ? AppTheme.profit : Color.orange)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                    Text(assetRow.overallNewInvested > 0 ? assetRow.overallNewInvested.formattedCompact(currencyCode: code) : "-")
+                                        .font(.caption)
+                                        .foregroundStyle(assetRow.overallNewInvested > 0 ? AppTheme.accent : .secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                        .frame(maxWidth: .infinity, alignment: .trailing)
+
+                                    Text(assetRow.overallWithdrawn > 0 ? assetRow.overallWithdrawn.formattedCompact(currencyCode: code) : "-")
+                                        .font(.caption)
+                                        .foregroundStyle(assetRow.overallWithdrawn > 0 ? AppTheme.loss : .secondary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                        .frame(maxWidth: .infinity, alignment: .trailing)
+
+                                    Text(assetRow.overallNetFlow.formattedCompact(currencyCode: code))
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(assetRow.overallNetFlow == 0 ? .secondary : (assetRow.overallNetFlow > 0 ? AppTheme.profit : AppTheme.loss))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                        .frame(maxWidth: .infinity, alignment: .trailing)
+                                }
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                            }
+                        }
+                        .background(Color(.systemGray6).opacity(0.3))
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(.systemGray5), lineWidth: 1))
+                .padding(.horizontal)
+            }
+        }
+    }
+}
+
+// MARK: - Mark Bank Credit Transactions as Salary Sheet
+
+struct MarkSalaryTransactionsSheet: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \BankTransaction.transactionDate, order: .reverse) private var allBankTransactions: [BankTransaction]
+
+    let initialPeriodType: PortfolioFlowsView.PeriodType
+    let initialYear: Int
+    let initialMonth: Int
+
+    @State private var scopeFilter: SalaryPickerScope
+    @State private var searchText = ""
+
+    enum SalaryPickerScope: String, CaseIterable, Identifiable {
+        case currentPeriod = "Selected Period"
+        case allCredits = "All Bank Credits"
+        var id: String { rawValue }
+    }
+
+    init(initialPeriodType: PortfolioFlowsView.PeriodType, initialYear: Int, initialMonth: Int) {
+        self.initialPeriodType = initialPeriodType
+        self.initialYear = initialYear
+        self.initialMonth = initialMonth
+        _scopeFilter = State(initialValue: (initialPeriodType == .monthly || initialPeriodType == .yearly) ? .currentPeriod : .allCredits)
+    }
+
+    private var eligibleCreditTransactions: [BankTransaction] {
+        let cal = Calendar.current
+        return allBankTransactions.filter { tx in
+            guard tx.canToggleSalaryStatus || tx.isSalaryCredit else { return false }
+            if scopeFilter == .currentPeriod {
+                let y = cal.component(.year, from: tx.transactionDate)
+                let m = cal.component(.month, from: tx.transactionDate)
+                if initialPeriodType == .monthly {
+                    guard y == initialYear && m == initialMonth else { return false }
+                } else if initialPeriodType == .yearly {
+                    guard y == initialYear else { return false }
+                }
+            }
+            if !searchText.isEmpty {
+                let q = searchText.lowercased()
+                let matchDesc = tx.txDescription.lowercased().contains(q)
+                let matchAcc = tx.account?.displayTitle.lowercased().contains(q) ?? false
+                let matchNotes = tx.notes?.lowercased().contains(q) ?? false
+                if !matchDesc && !matchAcc && !matchNotes { return false }
+            }
+            return true
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Scope", selection: $scopeFilter) {
+                        ForEach(SalaryPickerScope.allCases) { s in
+                            Text(s.rawValue).tag(s)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    TextField("Search description, bank account...", text: $searchText)
+                        .textFieldStyle(.plain)
+                } footer: {
+                    Text("Toggle Salary on any credited deposit to include it in Monthly & Yearly Savings % calculations.")
+                }
+
+                if eligibleCreditTransactions.isEmpty {
+                    ContentUnavailableView(
+                        "No Eligible Credit Transactions",
+                        systemImage: "briefcase",
+                        description: Text("Switch to \"All Bank Credits\" or record a credit deposit in your bank account first.")
+                    )
+                } else {
+                    Section("Credit Entries (\(eligibleCreditTransactions.count))") {
+                        ForEach(eligibleCreditTransactions) { tx in
+                            Toggle(isOn: Binding(
+                                get: { tx.isSalaryCredit },
+                                set: { markAsSalary in
+                                    let newType: BankTransactionType = markAsSalary ? .salaryCredit : .deposit
+                                    tx.transactionType = newType
+                                    tx.account?.updatedAt = Date()
+                                    let stamp = Date().formatted(date: .abbreviated, time: .shortened)
+                                    tx.auditLog = ((tx.auditLog ?? "") + "\nMarked \(newType.rawValue) on \(stamp)")
+                                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    try? modelContext.save()
+                                }
+                            )) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(tx.txDescription)
+                                            .font(.subheadline.weight(.medium))
+                                        Spacer()
+                                        Text(tx.amount.formattedINR())
+                                            .font(.subheadline.weight(.bold))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.teal)
+                                    }
+                                    Text("\(tx.transactionDate.formatted(date: .abbreviated, time: .omitted)) · \(tx.account?.displayTitle ?? "Bank") · \(tx.transactionType.rawValue)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .tint(.teal)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Mark Salary Transactions")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .bold()
+                }
+            }
         }
     }
 }

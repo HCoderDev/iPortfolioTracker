@@ -18,8 +18,8 @@ struct DashboardView: View {
     @Query(sort: \PassiveIncomeEntry.creditDate, order: .reverse) private var bankInterestEntries: [PassiveIncomeEntry]
     @Query(sort: \ExpenseEntry.expenseDate, order: .reverse) private var expenseEntries: [ExpenseEntry]
     
-    @State private var exportDocument: SQLiteDatabaseDocument?
-    @State private var isExportingDatabase = false
+    @State private var databasePickerRequest: DatabasePickerRequest?
+    @State private var existingBackupURLToReplace: URL?
     @State private var isImportingDatabase = false
     @State private var alertMessage: String?
     @State private var dashboardCurrency: String = "INR"
@@ -408,13 +408,19 @@ struct DashboardView: View {
                     
                     Button {
                         do {
-                            exportDocument = try appState.exportDatabaseDocument()
-                            isExportingDatabase = true
+                            let snapshotURL = try appState.exportDatabaseSnapshotFile(suggestedFilename: backupFilename)
+                            databasePickerRequest = .exportCopy(sourceURL: snapshotURL)
                         } catch {
                             alertMessage = error.localizedDescription
                         }
                     } label: {
                         Label("Export Database Backup", systemImage: "square.and.arrow.up")
+                    }
+
+                    Button {
+                        databasePickerRequest = .pickExistingToReplace
+                    } label: {
+                        Label("Replace Existing Backup...", systemImage: "arrow.triangle.2.circlepath.doc.on.clipboard")
                     }
                     
                     Button {
@@ -438,17 +444,51 @@ struct DashboardView: View {
         .navigationDestination(for: Asset.self) { asset in
             AssetDetailView(asset: asset)
         }
-        .fileExporter(
-            isPresented: $isExportingDatabase,
-            document: exportDocument,
-            contentType: .sqliteDatabase,
-            defaultFilename: backupFilename
-        ) { result in
-            switch result {
-            case .success:
-                alertMessage = "Database backup exported successfully."
-            case .failure(let error):
-                alertMessage = error.localizedDescription
+        .background(
+            DatabaseDocumentPickerPresenter(
+                request: $databasePickerRequest,
+                onExportCompleted: { result in
+                    switch result {
+                    case .success:
+                        alertMessage = "Database backup exported successfully."
+                    case .failure(let error):
+                        alertMessage = error.localizedDescription
+                    }
+                },
+                onExistingFileSelected: { targetURL in
+                    existingBackupURLToReplace = targetURL
+                }
+            )
+        )
+        .confirmationDialog(
+            "Replace Existing Backup?",
+            isPresented: Binding(
+                get: { existingBackupURLToReplace != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        existingBackupURLToReplace = nil
+                    }
+                }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Replace Backup", role: .destructive) {
+                guard let targetURL = existingBackupURLToReplace else { return }
+                existingBackupURLToReplace = nil
+                do {
+                    let snapshotData = try appState.exportDatabaseSnapshotData()
+                    try SQLiteDatabaseManager.overwriteExternalDatabase(at: targetURL, with: snapshotData)
+                    alertMessage = "Replaced \"\(targetURL.lastPathComponent)\" successfully."
+                } catch {
+                    alertMessage = error.localizedDescription
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                existingBackupURLToReplace = nil
+            }
+        } message: {
+            if let url = existingBackupURLToReplace {
+                Text("This will overwrite \"\(url.lastPathComponent)\" with a fresh backup of your current portfolio database.")
             }
         }
         .fileImporter(

@@ -33,10 +33,31 @@ final class AppState: ObservableObject {
         AppState(storeURL: FileManager.default.temporaryDirectory.appendingPathComponent("PortfolioTrackerPreview.sqlite"), inMemory: true)
     }
     
-    func exportDatabaseDocument() throws -> SQLiteDatabaseDocument {
+    func exportDatabaseSnapshotData() throws -> Data {
+        let tempURL = try exportDatabaseSnapshotFile(suggestedFilename: "PortfolioTrackerBackup.db")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        return try Data(contentsOf: tempURL)
+    }
+
+    func exportDatabaseSnapshotFile(suggestedFilename: String) throws -> URL {
         ensureFISettingsPersistedToDatabase()
         try flushStoreToDisk()
-        return SQLiteDatabaseDocument(data: try Data(contentsOf: storeURL))
+
+        let fm = FileManager.default
+        let exportsDir = fm.temporaryDirectory.appendingPathComponent("DatabaseExports", isDirectory: true)
+        if fm.fileExists(atPath: exportsDir.path) {
+            try? fm.removeItem(at: exportsDir)
+        }
+        try fm.createDirectory(at: exportsDir, withIntermediateDirectories: true, attributes: nil)
+
+        let cleanName = suggestedFilename.hasSuffix(".db") ? suggestedFilename : "\(suggestedFilename).db"
+        let destinationURL = exportsDir.appendingPathComponent(cleanName)
+        try SQLiteDatabaseManager.createStandaloneBackup(from: storeURL, to: destinationURL)
+        return destinationURL
+    }
+
+    func exportDatabaseDocument() throws -> SQLiteDatabaseDocument {
+        SQLiteDatabaseDocument(data: try exportDatabaseSnapshotData())
     }
     
     func importDatabase(from sourceURL: URL) async throws {

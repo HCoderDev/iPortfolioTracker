@@ -42,6 +42,25 @@ final class BankTransaction {
     var signedAmount: Decimal {
         amount * entrySide.signMultiplier
     }
+
+    var isSalaryCredit: Bool {
+        transactionType == .salaryCredit
+    }
+
+    var canToggleSalaryStatus: Bool {
+        guard entrySide == .credit else { return false }
+        guard transferGroupId == nil,
+              linkedFDId == nil,
+              linkedCreditCardTransactionId == nil,
+              transactionType != .openingBalance,
+              transactionType != .fdClosure,
+              transactionType != .fdInterestPayout,
+              transactionType != .fdRenewal,
+              !transactionType.isInterestIncome else {
+            return false
+        }
+        return true
+    }
     
     init(
         id: UUID = UUID(),

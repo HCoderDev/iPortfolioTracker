@@ -5,6 +5,7 @@
 
 import Foundation
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import SQLite3
 
@@ -29,7 +30,8 @@ extension UTType {
 }
 
 struct SQLiteDatabaseDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.sqliteDatabase, .data] }
+    static var readableContentTypes: [UTType] { UTType.sqliteImportTypes }
+    static var writableContentTypes: [UTType] { UTType.sqliteImportTypes }
     
     let data: Data
     
@@ -61,6 +63,79 @@ enum SQLiteDatabaseManager {
         
         guard sqlite3_exec(database, "PRAGMA wal_checkpoint(FULL);", nil, nil, nil) == SQLITE_OK else {
             throw DatabaseError.checkpointFailed(message: currentErrorMessage(for: database))
+        }
+    }
+
+    /// Creates a clean, standalone, single-file SQLite snapshot at `destinationURL`
+    /// using SQLite's online backup API so WAL/SHM frames are merged consistently.
+    static func createStandaloneBackup(from sourceURL: URL, to destinationURL: URL) throws {
+        let fm = FileManager.default
+        let dir = destinationURL.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: nil)
+        for stale in [destinationURL, walURL(for: destinationURL), shmURL(for: destinationURL)] where fm.fileExists(atPath: stale.path) {
+            try fm.removeItem(at: stale)
+        }
+
+        var sourceDB: OpaquePointer?
+        guard sqlite3_open_v2(sourceURL.path, &sourceDB, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            let msg = currentErrorMessage(for: sourceDB)
+            sqlite3_close(sourceDB)
+            throw DatabaseError.openFailed(message: msg)
+        }
+        defer { sqlite3_close(sourceDB) }
+        sqlite3_busy_timeout(sourceDB, 5000)
+
+        var destDB: OpaquePointer?
+        guard sqlite3_open_v2(destinationURL.path, &destDB, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK else {
+            let msg = currentErrorMessage(for: destDB)
+            sqlite3_close(destDB)
+            throw DatabaseError.backupFailed(message: msg)
+        }
+        defer { sqlite3_close(destDB) }
+
+        guard let backup = sqlite3_backup_init(destDB, "main", sourceDB, "main") else {
+            throw DatabaseError.backupFailed(message: currentErrorMessage(for: destDB))
+        }
+        defer { sqlite3_backup_finish(backup) }
+
+        let stepResult = sqlite3_backup_step(backup, -1)
+        guard stepResult == SQLITE_DONE else {
+            throw DatabaseError.backupFailed(message: currentErrorMessage(for: destDB))
+        }
+    }
+
+    /// Safely replaces a user-selected external backup file (e.g., on iCloud Drive or On My iPhone)
+    /// using security-scoped access and `NSFileCoordinator` with `.forReplacing`.
+    static func overwriteExternalDatabase(at targetURL: URL, with data: Data) throws {
+        let didStartAccess = targetURL.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccess {
+                targetURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var coordinatorError: NSError?
+        var writeError: Error?
+
+        coordinator.coordinate(writingItemAt: targetURL, options: .forReplacing, error: &coordinatorError) { coordinatedURL in
+            do {
+                do {
+                    try data.write(to: coordinatedURL, options: .atomic)
+                } catch {
+                    // Single-file security scopes sometimes disallow creating sibling temp files for `.atomic`.
+                    try data.write(to: coordinatedURL, options: [])
+                }
+            } catch {
+                writeError = error
+            }
+        }
+
+        if let coordinatorError {
+            throw coordinatorError
+        }
+        if let writeError {
+            throw writeError
         }
     }
     
@@ -262,6 +337,7 @@ enum SQLiteDatabaseManager {
     enum DatabaseError: LocalizedError {
         case openFailed(message: String)
         case checkpointFailed(message: String)
+        case backupFailed(message: String)
         
         var errorDescription: String? {
             switch self {
@@ -269,6 +345,123 @@ enum SQLiteDatabaseManager {
                 return "Unable to open the SQLite database. \(message)"
             case .checkpointFailed(let message):
                 return "Unable to checkpoint the SQLite database. \(message)"
+            case .backupFailed(let message):
+                return "Unable to create database backup snapshot. \(message)"
+            }
+        }
+    }
+}
+
+enum DatabasePickerRequest: Identifiable, Equatable {
+    case exportCopy(sourceURL: URL)
+    case pickExistingToReplace
+
+    var id: String {
+        switch self {
+        case .exportCopy(let url):
+            return "export-\(url.path)"
+        case .pickExistingToReplace:
+            return "replace-existing"
+        }
+    }
+}
+
+/// Presents `UIDocumentPickerViewController` directly in copy mode (`asCopy: true`) for exporting
+/// or in-place open mode (`asCopy: false`) for replacing an existing external backup file, bypassing
+/// SwiftUI `.fileExporter`'s move/overwrite conflicts on iOS & Designed-for-iPad.
+struct DatabaseDocumentPickerPresenter: UIViewControllerRepresentable {
+    @Binding var request: DatabasePickerRequest?
+    var onExportCompleted: (Result<URL, Error>) -> Void
+    var onExistingFileSelected: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let controller = UIViewController()
+        controller.view.backgroundColor = .clear
+        controller.view.isUserInteractionEnabled = false
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
+        context.coordinator.parent = self
+        guard let request else {
+            context.coordinator.presentedRequestID = nil
+            return
+        }
+        guard context.coordinator.presentedRequestID != request.id else { return }
+        context.coordinator.presentedRequestID = request.id
+
+        // Yield briefly so any dismissing Toolbar Menu finishes closing before presenting UIKit picker.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            guard self.request?.id == request.id else { return }
+            let host = Self.topMostPresenter(from: uiViewController)
+            guard host.presentedViewController == nil else {
+                self.request = nil
+                context.coordinator.presentedRequestID = nil
+                return
+            }
+
+            let picker: UIDocumentPickerViewController
+            switch request {
+            case .exportCopy(let sourceURL):
+                picker = UIDocumentPickerViewController(forExporting: [sourceURL], asCopy: true)
+            case .pickExistingToReplace:
+                picker = UIDocumentPickerViewController(forOpeningContentTypes: UTType.sqliteImportTypes, asCopy: false)
+                picker.allowsMultipleSelection = false
+            }
+            picker.delegate = context.coordinator
+            context.coordinator.activeMode = request
+            host.present(picker, animated: true)
+        }
+    }
+
+    private static func topMostPresenter(from controller: UIViewController) -> UIViewController {
+        var current = controller.view.window?.rootViewController ?? controller
+        while let next = current.presentedViewController {
+            current = next
+        }
+        return current
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        var parent: DatabaseDocumentPickerPresenter
+        var presentedRequestID: String?
+        var activeMode: DatabasePickerRequest?
+
+        init(parent: DatabaseDocumentPickerPresenter) {
+            self.parent = parent
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            let mode = activeMode
+            reset()
+            guard let url = urls.first else { return }
+            switch mode {
+            case .exportCopy:
+                DispatchQueue.main.async {
+                    self.parent.onExportCompleted(.success(url))
+                }
+            case .pickExistingToReplace:
+                DispatchQueue.main.async {
+                    self.parent.onExistingFileSelected(url)
+                }
+            case .none:
+                break
+            }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            reset()
+        }
+
+        private func reset() {
+            activeMode = nil
+            presentedRequestID = nil
+            DispatchQueue.main.async {
+                self.parent.request = nil
             }
         }
     }

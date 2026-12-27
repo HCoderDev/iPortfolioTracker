@@ -115,6 +115,19 @@ struct EditBankTransactionSheet: View {
                         }
                     }
 
+                    if !isTypeLocked && effectiveSide == .credit && !showsTDSField && !txType.isInterestIncome && !txType.isInvestmentFlow {
+                        Toggle(
+                            "Mark as Salary Income",
+                            isOn: Binding(
+                                get: { txType == .salaryCredit },
+                                set: { isSalary in
+                                    txType = isSalary ? .salaryCredit : .deposit
+                                }
+                            )
+                        )
+                        .tint(.teal)
+                    }
+
                     LabeledContent("Effect on Balance") {
                         let shownSide = isTypeLocked ? transaction.entrySide : effectiveSide
                         Text(shownSide == .credit ? "Credit (+ Balance)" : "Debit (- Balance)")

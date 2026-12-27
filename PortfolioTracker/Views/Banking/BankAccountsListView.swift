@@ -645,8 +645,18 @@ struct BankTransactionSheet: View {
                             .foregroundStyle(AppTheme.profit)
                     }
                 } else if effectiveSide == .credit {
-                    Section {
-                        Label("Statement credit only — updates bank balance, not counted as Bank Passive Income (dividends & other passive incomes are tracked separately).", systemImage: "info.circle")
+                    Section("Salary Classification") {
+                        Toggle(
+                            "Mark as Salary Income",
+                            isOn: Binding(
+                                get: { txType == .salaryCredit },
+                                set: { isSalary in
+                                    txType = isSalary ? .salaryCredit : .deposit
+                                }
+                            )
+                        )
+                        .tint(.teal)
+                        Label("Statement credit only — updates bank balance, not counted as Bank Passive Income. Salary credits count toward Monthly & Yearly Savings %.", systemImage: "briefcase.fill")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

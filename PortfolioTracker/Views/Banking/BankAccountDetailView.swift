@@ -484,6 +484,7 @@ struct BankAccountDetailView: View {
 }
 
 struct BankTransactionRow: View {
+    @Environment(\.modelContext) private var modelContext
     let tx: BankTransaction
     var onEdit: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
@@ -508,6 +509,14 @@ struct BankTransactionRow: View {
                             .padding(.vertical, 1)
                             .background(AppTheme.warning.opacity(0.18))
                             .foregroundStyle(AppTheme.warning)
+                            .clipShape(Capsule())
+                    } else if tx.isSalaryCredit {
+                        Text("SALARY")
+                            .font(.system(size: 8, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.teal.opacity(0.18))
+                            .foregroundStyle(Color.teal)
                             .clipShape(Capsule())
                     } else if tx.transactionType.isInterestIncome && tx.account?.isCashInHand != true && tx.account?.accountType != .cash {
                         Text("PASSIVE INCOME")
@@ -558,8 +567,18 @@ struct BankTransactionRow: View {
                     .foregroundStyle(.secondary)
             }
             
-            if onEdit != nil || onDelete != nil {
+            if onEdit != nil || onDelete != nil || tx.canToggleSalaryStatus {
                 Menu {
+                    if tx.canToggleSalaryStatus {
+                        Button {
+                            toggleSalaryStatus()
+                        } label: {
+                            Label(
+                                tx.isSalaryCredit ? "Unmark as Salary" : "Mark as Salary",
+                                systemImage: tx.isSalaryCredit ? "briefcase" : "briefcase.fill"
+                            )
+                        }
+                    }
                     if let onEdit {
                         Button {
                             onEdit()
@@ -589,6 +608,16 @@ struct BankTransactionRow: View {
             onEdit?()
         }
         .contextMenu {
+            if tx.canToggleSalaryStatus {
+                Button {
+                    toggleSalaryStatus()
+                } label: {
+                    Label(
+                        tx.isSalaryCredit ? "Unmark as Salary" : "Mark as Salary",
+                        systemImage: tx.isSalaryCredit ? "briefcase" : "briefcase.fill"
+                    )
+                }
+            }
             if let onEdit {
                 Button {
                     onEdit()
@@ -604,5 +633,16 @@ struct BankTransactionRow: View {
                 }
             }
         }
+    }
+
+    private func toggleSalaryStatus() {
+        let newType: BankTransactionType = tx.isSalaryCredit ? .deposit : .salaryCredit
+        let prev = tx.transactionType.rawValue
+        tx.transactionType = newType
+        tx.account?.updatedAt = Date()
+        let stamp = Date().formatted(date: .abbreviated, time: .shortened)
+        let entryNote = "Marked \(newType.rawValue) (was \(prev)) on \(stamp)"
+        tx.auditLog = (tx.auditLog ?? "").isEmpty ? entryNote : "\(tx.auditLog!)\n\(entryNote)"
+        try? modelContext.save()
     }
 }

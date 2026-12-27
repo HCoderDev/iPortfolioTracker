@@ -375,4 +375,307 @@ enum BankingPortfolioIntegration {
             return (yr, String(yr), sum.doubleValue)
         }
     }
+
+    // MARK: - Salary vs Expenses Savings Rate Analytics
+
+    struct MonthlySavingsMetric: Identifiable {
+        var id: String { "\(year)-\(month)" }
+        let year: Int
+        let month: Int
+        let salaryIncome: Double
+        let expensesTotal: Double
+        let salaryCount: Int
+        let expenseCount: Int
+
+        var hasValidComparisonData: Bool {
+            salaryIncome > 0 && expenseCount > 0
+        }
+
+        var netSavings: Double? {
+            guard hasValidComparisonData else { return nil }
+            return salaryIncome - expensesTotal
+        }
+
+        var savingsPercentage: Double? {
+            guard hasValidComparisonData, salaryIncome > 0 else { return nil }
+            return ((salaryIncome - expensesTotal) / salaryIncome) * 100.0
+        }
+    }
+
+    struct YearlySavingsMetric: Identifiable {
+        var id: Int { year }
+        let year: Int
+        let totalSalaryInYear: Double
+        let totalExpensesInYear: Double
+        let coveredMonthCount: Int
+        let coveredSalary: Double
+        let coveredExpenses: Double
+        let monthlyMetrics: [MonthlySavingsMetric]
+
+        var hasValidComparisonData: Bool {
+            coveredMonthCount > 0 && coveredSalary > 0
+        }
+
+        var netSavings: Double? {
+            guard hasValidComparisonData else { return nil }
+            return coveredSalary - coveredExpenses
+        }
+
+        var savingsPercentage: Double? {
+            guard hasValidComparisonData else { return nil }
+            return ((coveredSalary - coveredExpenses) / coveredSalary) * 100.0
+        }
+    }
+
+    private struct YearMonthKey: Hashable {
+        let year: Int
+        let month: Int
+    }
+
+    static func monthlySavingsMetric(
+        year: Int,
+        month: Int,
+        bankTransactions: [BankTransaction],
+        expenseEntries: [ExpenseEntry],
+        calendar: Calendar = .current
+    ) -> MonthlySavingsMetric {
+        var salarySum = 0.0
+        var salaryCnt = 0
+        for tx in bankTransactions where tx.isSalaryCredit {
+            if calendar.component(.year, from: tx.transactionDate) == year &&
+               calendar.component(.month, from: tx.transactionDate) == month {
+                salarySum += tx.amount.doubleValue
+                salaryCnt += 1
+            }
+        }
+
+        var expSum = 0.0
+        var expCnt = 0
+        for exp in expenseEntries {
+            if calendar.component(.year, from: exp.expenseDate) == year &&
+               calendar.component(.month, from: exp.expenseDate) == month {
+                expSum += exp.amount.doubleValue
+                expCnt += 1
+            }
+        }
+
+        return MonthlySavingsMetric(
+            year: year,
+            month: month,
+            salaryIncome: salarySum,
+            expensesTotal: expSum,
+            salaryCount: salaryCnt,
+            expenseCount: expCnt
+        )
+    }
+
+    static func yearlySavingsMetric(
+        year: Int,
+        bankTransactions: [BankTransaction],
+        expenseEntries: [ExpenseEntry],
+        calendar: Calendar = .current
+    ) -> YearlySavingsMetric {
+        var salaryByMonth: [Int: (sum: Double, count: Int)] = [:]
+        var expByMonth: [Int: (sum: Double, count: Int)] = [:]
+
+        for tx in bankTransactions where tx.isSalaryCredit {
+            if calendar.component(.year, from: tx.transactionDate) == year {
+                let m = calendar.component(.month, from: tx.transactionDate)
+                var cur = salaryByMonth[m] ?? (0.0, 0)
+                cur.sum += tx.amount.doubleValue
+                cur.count += 1
+                salaryByMonth[m] = cur
+            }
+        }
+
+        for exp in expenseEntries {
+            if calendar.component(.year, from: exp.expenseDate) == year {
+                let m = calendar.component(.month, from: exp.expenseDate)
+                var cur = expByMonth[m] ?? (0.0, 0)
+                cur.sum += exp.amount.doubleValue
+                cur.count += 1
+                expByMonth[m] = cur
+            }
+        }
+
+        var months: [MonthlySavingsMetric] = []
+        var totalSal = 0.0
+        var totalExp = 0.0
+        var coveredCount = 0
+        var coveredSal = 0.0
+        var coveredExp = 0.0
+
+        for m in 1...12 {
+            let s = salaryByMonth[m] ?? (0.0, 0)
+            let e = expByMonth[m] ?? (0.0, 0)
+            let metric = MonthlySavingsMetric(
+                year: year,
+                month: m,
+                salaryIncome: s.sum,
+                expensesTotal: e.sum,
+                salaryCount: s.count,
+                expenseCount: e.count
+            )
+            months.append(metric)
+            totalSal += s.sum
+            totalExp += e.sum
+            if metric.hasValidComparisonData {
+                coveredCount += 1
+                coveredSal += s.sum
+                coveredExp += e.sum
+            }
+        }
+
+        return YearlySavingsMetric(
+            year: year,
+            totalSalaryInYear: totalSal,
+            totalExpensesInYear: totalExp,
+            coveredMonthCount: coveredCount,
+            coveredSalary: coveredSal,
+            coveredExpenses: coveredExp,
+            monthlyMetrics: months
+        )
+    }
+
+    static func lifetimeSavingsSummary(
+        yearsRange: [Int],
+        bankTransactions: [BankTransaction],
+        expenseEntries: [ExpenseEntry],
+        calendar: Calendar = .current
+    ) -> (yearly: [YearlySavingsMetric], coveredMonths: Int, coveredSalary: Double, coveredExpenses: Double, overallPercentage: Double?) {
+        var salaryBuckets: [YearMonthKey: (sum: Double, count: Int)] = [:]
+        var expBuckets: [YearMonthKey: (sum: Double, count: Int)] = [:]
+        var allYears = Set(yearsRange)
+
+        for tx in bankTransactions where tx.isSalaryCredit {
+            let y = calendar.component(.year, from: tx.transactionDate)
+            let m = calendar.component(.month, from: tx.transactionDate)
+            allYears.insert(y)
+            let k = YearMonthKey(year: y, month: m)
+            var cur = salaryBuckets[k] ?? (0.0, 0)
+            cur.sum += tx.amount.doubleValue
+            cur.count += 1
+            salaryBuckets[k] = cur
+        }
+
+        for exp in expenseEntries {
+            let y = calendar.component(.year, from: exp.expenseDate)
+            let m = calendar.component(.month, from: exp.expenseDate)
+            allYears.insert(y)
+            let k = YearMonthKey(year: y, month: m)
+            var cur = expBuckets[k] ?? (0.0, 0)
+            cur.sum += exp.amount.doubleValue
+            cur.count += 1
+            expBuckets[k] = cur
+        }
+
+        var yearlyMetrics: [YearlySavingsMetric] = []
+        var totalCoveredMonths = 0
+        var totalCoveredSalary = 0.0
+        var totalCoveredExpenses = 0.0
+
+        for year in allYears.sorted() {
+            var monthly: [MonthlySavingsMetric] = []
+            var ySal = 0.0
+            var yExp = 0.0
+            var yCovCount = 0
+            var yCovSal = 0.0
+            var yCovExp = 0.0
+
+            for m in 1...12 {
+                let k = YearMonthKey(year: year, month: m)
+                let s = salaryBuckets[k] ?? (0.0, 0)
+                let e = expBuckets[k] ?? (0.0, 0)
+                let mm = MonthlySavingsMetric(
+                    year: year,
+                    month: m,
+                    salaryIncome: s.sum,
+                    expensesTotal: e.sum,
+                    salaryCount: s.count,
+                    expenseCount: e.count
+                )
+                monthly.append(mm)
+                ySal += s.sum
+                yExp += e.sum
+                if mm.hasValidComparisonData {
+                    yCovCount += 1
+                    yCovSal += s.sum
+                    yCovExp += e.sum
+                }
+            }
+
+            totalCoveredMonths += yCovCount
+            totalCoveredSalary += yCovSal
+            totalCoveredExpenses += yCovExp
+
+            yearlyMetrics.append(
+                YearlySavingsMetric(
+                    year: year,
+                    totalSalaryInYear: ySal,
+                    totalExpensesInYear: yExp,
+                    coveredMonthCount: yCovCount,
+                    coveredSalary: yCovSal,
+                    coveredExpenses: yCovExp,
+                    monthlyMetrics: monthly
+                )
+            )
+        }
+
+        let overallPct: Double? = (totalCoveredMonths > 0 && totalCoveredSalary > 0)
+            ? ((totalCoveredSalary - totalCoveredExpenses) / totalCoveredSalary) * 100.0
+            : nil
+
+        return (yearlyMetrics, totalCoveredMonths, totalCoveredSalary, totalCoveredExpenses, overallPct)
+    }
+
+    static func customRangeSavingsMetric(
+        startDate: Date,
+        endDate: Date,
+        bankTransactions: [BankTransaction],
+        expenseEntries: [ExpenseEntry],
+        calendar: Calendar = .current
+    ) -> (coveredMonths: Int, coveredSalary: Double, coveredExpenses: Double, rawSalary: Double, rawExpenses: Double, expenseCount: Int, savingsPercentage: Double?) {
+        let start = calendar.startOfDay(for: min(startDate, endDate))
+        let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: max(startDate, endDate))) ?? max(startDate, endDate)
+
+        var salaryBuckets: [YearMonthKey: Double] = [:]
+        var expBuckets: [YearMonthKey: (sum: Double, count: Int)] = [:]
+        var rawSal = 0.0
+        var rawExp = 0.0
+        var expCount = 0
+
+        for tx in bankTransactions where tx.isSalaryCredit && tx.transactionDate >= start && tx.transactionDate < end {
+            let y = calendar.component(.year, from: tx.transactionDate)
+            let m = calendar.component(.month, from: tx.transactionDate)
+            let amt = tx.amount.doubleValue
+            rawSal += amt
+            salaryBuckets[YearMonthKey(year: y, month: m), default: 0.0] += amt
+        }
+
+        for exp in expenseEntries where exp.expenseDate >= start && exp.expenseDate < end {
+            let y = calendar.component(.year, from: exp.expenseDate)
+            let m = calendar.component(.month, from: exp.expenseDate)
+            let amt = exp.amount.doubleValue
+            rawExp += amt
+            expCount += 1
+            var cur = expBuckets[YearMonthKey(year: y, month: m)] ?? (0.0, 0)
+            cur.sum += amt
+            cur.count += 1
+            expBuckets[YearMonthKey(year: y, month: m)] = cur
+        }
+
+        var covMonths = 0
+        var covSal = 0.0
+        var covExp = 0.0
+        for (k, sal) in salaryBuckets where sal > 0 {
+            if let exp = expBuckets[k], exp.count > 0 {
+                covMonths += 1
+                covSal += sal
+                covExp += exp.sum
+            }
+        }
+
+        let pct: Double? = (covMonths > 0 && covSal > 0) ? ((covSal - covExp) / covSal) * 100.0 : nil
+        return (covMonths, covSal, covExp, rawSal, rawExp, expCount, pct)
+    }
 }
