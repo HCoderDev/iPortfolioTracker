@@ -96,6 +96,8 @@ struct ParsedBankImportRow: Identifiable {
     var descriptionText: String = ""
     var referenceNumber: String?
     var notes: String?
+    var counterpartyAccountId: UUID? = nil
+    var linkedCounterpartyTransactionId: UUID? = nil
 
     var duplicateStatus: BankDuplicateStatus = .none
     var isSelected: Bool = true
@@ -104,6 +106,16 @@ struct ParsedBankImportRow: Identifiable {
     var isValid: Bool {
         validationError == nil && date != nil && (amount ?? .zero) > .zero
     }
+
+    var isPairedTransfer: Bool {
+        (transactionType == .bankTransferOut || transactionType == .bankTransferIn) && counterpartyAccountId != nil
+    }
+}
+
+struct LinkedExistingTransferUndoRecord {
+    let importedTxId: UUID
+    let existingPeerTxId: UUID
+    let previousPeerTypeRaw: String
 }
 
 struct BankPostImportReport: Identifiable {
@@ -112,12 +124,14 @@ struct BankPostImportReport: Identifiable {
     var totalImportedCount: Int = 0
     var creditCount: Int = 0
     var debitCount: Int = 0
+    var pairedTransferCount: Int = 0
     var totalCreditAmount: Decimal = .zero
     var totalDebitAmount: Decimal = .zero
     var skippedDuplicateCount: Int = 0
     var typeCounts: [String: Int] = [:]
     var typeTotals: [String: Decimal] = [:]
     var insertedTransactionIDs: [UUID] = []
+    var linkedExistingTransfers: [LinkedExistingTransferUndoRecord] = []
     var updatedAccountBalance: Decimal = .zero
 
     var netImpact: Decimal {
@@ -492,5 +506,34 @@ enum BankStatementImportEngine {
         }
 
         return updated
+    }
+
+    /// Finds unlinked opposite-side transactions in a counterparty bank account that match
+    /// an imported row by amount (±₹0.50) and date (±3 days) for optional linking instead of duplicating.
+    static func findMatchingUnlinkedCounterpartyTransactions(
+        for row: ParsedBankImportRow,
+        in counterparty: BankAccount
+    ) -> [BankTransaction] {
+        guard let rowDate = row.date, let amt = row.amount, amt > .zero else { return [] }
+        let expectedCounterpartySide: LedgerEntrySide = (row.transactionType == .bankTransferOut || row.entrySide == .debit)
+            ? .credit
+            : .debit
+        let tolerance = Decimal(string: "0.50")!
+        let calendar = Calendar.current
+
+        return counterparty.transactions
+            .filter { tx in
+                guard tx.transferGroupId == nil else { return false }
+                guard tx.entrySide == expectedCounterpartySide else { return false }
+                guard abs(tx.amount - amt) <= tolerance else { return false }
+                let diff = abs(calendar.dateComponents([.day], from: tx.transactionDate, to: rowDate).day ?? 999)
+                return diff <= 3
+            }
+            .sorted { a, b in
+                let diffA = abs(a.transactionDate.timeIntervalSince(rowDate))
+                let diffB = abs(b.transactionDate.timeIntervalSince(rowDate))
+                if diffA != diffB { return diffA < diffB }
+                return a.createdAt > b.createdAt
+            }
     }
 }

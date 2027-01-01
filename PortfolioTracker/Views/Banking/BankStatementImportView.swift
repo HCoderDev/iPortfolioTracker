@@ -50,7 +50,13 @@ struct BankStatementImportView: View {
     @State private var parsedRows: [ParsedBankImportRow] = []
 
     // Edit Row, Confirmation, Import & Undo State
-    @State private var rowToEdit: ParsedBankImportRow?
+    private struct RowEditorContext: Identifiable {
+        let id = UUID()
+        let row: ParsedBankImportRow
+        let startAsTransfer: Bool
+    }
+
+    @State private var rowEditorContext: RowEditorContext?
     @State private var showConfirmImportDialog = false
     @State private var isImporting = false
     @State private var postImportReport: BankPostImportReport?
@@ -163,10 +169,13 @@ struct BankStatementImportView: View {
                 contentType: .commaSeparatedText,
                 defaultFilename: "Bank_Statement_Import_Template.csv"
             ) { _ in }
-            .sheet(item: $rowToEdit) { row in
+            .sheet(item: $rowEditorContext) { ctx in
+                let otherAccounts = activeAccounts.filter { $0.id != resolvedAccount?.id }
                 EditParsedBankImportRowSheet(
-                    row: row,
-                    isCashAccount: resolvedAccount?.isCashInHand == true || resolvedAccount?.accountType == .cash
+                    row: ctx.row,
+                    currentAccount: resolvedAccount,
+                    otherAccounts: otherAccounts,
+                    startAsTransfer: ctx.startAsTransfer
                 ) { updatedRow in
                     if let idx = parsedRows.firstIndex(where: { $0.id == updatedRow.id }) {
                         parsedRows[idx] = updatedRow
@@ -218,10 +227,14 @@ struct BankStatementImportView: View {
         let debitSum = debits.reduce(Decimal.zero) { $0 + ($1.amount ?? .zero) }
         let skippedDups = parsedRows.filter { !$0.isSelected && $0.duplicateStatus.isDuplicate }.count
         let selectedDups = selectedValid.filter { $0.duplicateStatus.isDuplicate }.count
+        let pairedTransfers = selectedValid.filter(\.isPairedTransfer).count
 
         var lines: [String] = []
         lines.append("Account: \(resolvedAccount?.displayTitle ?? "Bank Account")")
         lines.append("Adding \(selectedValid.count) entries: \(credits.count) Credits (\(creditSum.formattedINR())), \(debits.count) Debits (\(debitSum.formattedINR())).")
+        if pairedTransfers > 0 {
+            lines.append("Includes \(pairedTransfers) paired Inter-Bank Transfer(s) updating both source and destination accounts.")
+        }
         if skippedDups > 0 {
             lines.append("Skipping \(skippedDups) detected duplicate(s).")
         }
@@ -817,7 +830,7 @@ struct BankStatementImportView: View {
                     }
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(item.entrySide.rawValue)
                         .font(.caption2)
                         .foregroundStyle(item.entrySide == .credit ? AppTheme.profit : AppTheme.loss)
@@ -833,14 +846,49 @@ struct BankStatementImportView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if activeAccounts.contains(where: { $0.id != resolvedAccount?.id }) {
+                        Button {
+                            rowEditorContext = RowEditorContext(row: item, startAsTransfer: true)
+                        } label: {
+                            Label(
+                                item.isPairedTransfer ? "Transfer" : "Transfer",
+                                systemImage: "arrow.left.arrow.right"
+                            )
+                            .font(.caption2.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(item.isPairedTransfer ? .indigo : AppTheme.accentSecondary)
+                        .controlSize(.mini)
+                    }
                     Button {
-                        rowToEdit = item
+                        rowEditorContext = RowEditorContext(row: item, startAsTransfer: false)
                     } label: {
                         Label("Edit", systemImage: "pencil")
                             .font(.caption2.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
+                }
+
+                if item.isPairedTransfer,
+                   let cpId = item.counterpartyAccountId,
+                   let cpAcc = activeAccounts.first(where: { $0.id == cpId }) {
+                    let isOut = item.transactionType == .bankTransferOut
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.left.arrow.right.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.indigo)
+                        Text(isOut ? "Transfer Out → \(cpAcc.displayTitle)" : "Transfer In ← \(cpAcc.displayTitle)")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.indigo)
+                        Text(item.linkedCounterpartyTransactionId != nil ? "(Links Existing)" : "(Paired Both Banks)")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.indigo.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
 
                 if let err = item.validationError {
@@ -1176,7 +1224,61 @@ struct BankStatementImportView: View {
                 guard let txDate = row.date, let amt = row.amount, amt > .zero else { continue }
                 let createdTx: BankTransaction
 
-                if row.transactionType == .interestCredit && !isCash {
+                if row.isPairedTransfer,
+                   let cpId = row.counterpartyAccountId,
+                   let counterparty = activeAccounts.first(where: { $0.id == cpId }),
+                   counterparty.id != account.id {
+                    if let existingPeerId = row.linkedCounterpartyTransactionId,
+                       let peerTx = counterparty.transactions.first(where: { $0.id == existingPeerId && $0.transferGroupId == nil }) {
+                        createdTx = try BankingService.recordBankTransaction(
+                            account: account,
+                            type: row.transactionType,
+                            amount: amt,
+                            date: txDate,
+                            description: row.descriptionText.isEmpty ? row.transactionType.rawValue : row.descriptionText,
+                            referenceNumber: row.referenceNumber,
+                            notes: row.notes,
+                            in: modelContext
+                        )
+                        let groupID = UUID()
+                        let prevPeerTypeRaw = peerTx.transactionTypeRaw
+                        createdTx.transferGroupId = groupID
+                        createdTx.counterpartyAccountId = counterparty.id
+                        peerTx.transferGroupId = groupID
+                        peerTx.counterpartyAccountId = account.id
+                        peerTx.transactionType = (createdTx.entrySide == .debit) ? .bankTransferIn : .bankTransferOut
+                        peerTx.account?.updatedAt = Date()
+                        report.linkedExistingTransfers.append(
+                            LinkedExistingTransferUndoRecord(
+                                importedTxId: createdTx.id,
+                                existingPeerTxId: peerTx.id,
+                                previousPeerTypeRaw: prevPeerTypeRaw
+                            )
+                        )
+                        report.pairedTransferCount += 1
+                    } else {
+                        let isOut = (row.transactionType == .bankTransferOut || row.entrySide == .debit)
+                        let sourceAcc = isOut ? account : counterparty
+                        let destAcc = isOut ? counterparty : account
+                        let pair = try BankingService.transferBetweenAccounts(
+                            from: sourceAcc,
+                            to: destAcc,
+                            amount: amt,
+                            date: txDate,
+                            referenceNumber: row.referenceNumber,
+                            notes: row.notes,
+                            in: modelContext
+                        )
+                        createdTx = isOut ? pair.debit : pair.credit
+                        let cleanDesc = row.descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !cleanDesc.isEmpty &&
+                           cleanDesc.caseInsensitiveCompare(BankTransactionType.bankTransferOut.rawValue) != .orderedSame &&
+                           cleanDesc.caseInsensitiveCompare(BankTransactionType.bankTransferIn.rawValue) != .orderedSame {
+                            createdTx.txDescription = cleanDesc
+                        }
+                        report.pairedTransferCount += 1
+                    }
+                } else if row.transactionType == .interestCredit && !isCash {
                     let result = try BankingService.recordSavingsInterest(
                         account: account,
                         grossInterest: amt,
@@ -1229,6 +1331,7 @@ struct BankStatementImportView: View {
             postImportReport = report
         } catch {
             // Rollback any partial creations on error
+            unlinkExistingTransfers(report.linkedExistingTransfers, importedTransactions: createdTransactions)
             for tx in createdTransactions {
                 try? BankingService.deleteBankTransaction(tx, in: modelContext)
             }
@@ -1245,6 +1348,7 @@ struct BankStatementImportView: View {
         }
 
         let matches = (resolvedAccount?.transactions ?? []).filter { targetIDs.contains($0.id) }
+        unlinkExistingTransfers(report.linkedExistingTransfers, importedTransactions: matches)
         for tx in matches {
             try? BankingService.deleteBankTransaction(tx, in: modelContext)
         }
@@ -1252,6 +1356,24 @@ struct BankStatementImportView: View {
         postImportReport = nil
         rerunDuplicateDetection()
         currentStep = 3
+    }
+
+    private func unlinkExistingTransfers(_ links: [LinkedExistingTransferUndoRecord], importedTransactions: [BankTransaction]) {
+        for link in links {
+            if let importedTx = importedTransactions.first(where: { $0.id == link.importedTxId }) {
+                importedTx.transferGroupId = nil
+                importedTx.counterpartyAccountId = nil
+            }
+            for acc in activeAccounts {
+                if let existingPeer = acc.transactions.first(where: { $0.id == link.existingPeerTxId }) {
+                    existingPeer.transferGroupId = nil
+                    existingPeer.counterpartyAccountId = nil
+                    existingPeer.transactionTypeRaw = link.previousPeerTypeRaw
+                    acc.updatedAt = Date()
+                    break
+                }
+            }
+        }
     }
 }
 
@@ -1261,7 +1383,8 @@ private struct EditParsedBankImportRowSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let originalRow: ParsedBankImportRow
-    let isCashAccount: Bool
+    let currentAccount: BankAccount?
+    let otherAccounts: [BankAccount]
     let onSave: (ParsedBankImportRow) -> Void
 
     @State private var date: Date
@@ -1272,19 +1395,48 @@ private struct EditParsedBankImportRowSheet: View {
     @State private var descriptionText: String
     @State private var referenceNumber: String
     @State private var notes: String
+    @State private var isTransferMode: Bool
+    @State private var counterpartyAccountId: UUID?
+    @State private var linkedCounterpartyTransactionId: UUID?
 
-    init(row: ParsedBankImportRow, isCashAccount: Bool, onSave: @escaping (ParsedBankImportRow) -> Void) {
+    init(
+        row: ParsedBankImportRow,
+        currentAccount: BankAccount?,
+        otherAccounts: [BankAccount],
+        startAsTransfer: Bool = false,
+        onSave: @escaping (ParsedBankImportRow) -> Void
+    ) {
         self.originalRow = row
-        self.isCashAccount = isCashAccount
+        self.currentAccount = currentAccount
+        self.otherAccounts = otherAccounts
         self.onSave = onSave
+
         _date = State(initialValue: row.date ?? Date())
-        _txType = State(initialValue: row.transactionType)
-        _entrySide = State(initialValue: row.entrySide)
+        let transferInitially = startAsTransfer || row.isPairedTransfer || row.transactionType.isTransfer
+        let initialType: BankTransactionType = {
+            if transferInitially && !row.transactionType.isTransfer {
+                return row.entrySide == .credit ? .bankTransferIn : .bankTransferOut
+            }
+            return row.transactionType
+        }()
+        _txType = State(initialValue: initialType)
+        _entrySide = State(initialValue: (initialType == .adjustment) ? row.entrySide : initialType.defaultSide)
         _amountStr = State(initialValue: row.amount.map { "\($0)" } ?? "")
         _tdsStr = State(initialValue: "\(row.tdsAmount)")
         _descriptionText = State(initialValue: row.descriptionText)
         _referenceNumber = State(initialValue: row.referenceNumber ?? "")
         _notes = State(initialValue: row.notes ?? "")
+
+        let cpId = (startAsTransfer && row.counterpartyAccountId == nil)
+            ? otherAccounts.first?.id
+            : row.counterpartyAccountId
+        _isTransferMode = State(initialValue: startAsTransfer || row.isPairedTransfer)
+        _counterpartyAccountId = State(initialValue: cpId)
+        _linkedCounterpartyTransactionId = State(initialValue: row.linkedCounterpartyTransactionId)
+    }
+
+    private var isCashAccount: Bool {
+        currentAccount?.isCashInHand == true || currentAccount?.accountType == .cash
     }
 
     private var validAmount: Decimal? {
@@ -1292,51 +1444,129 @@ private struct EditParsedBankImportRowSheet: View {
         return d
     }
 
+    private var selectedCounterparty: BankAccount? {
+        guard let cpId = counterpartyAccountId else { return nil }
+        return otherAccounts.first { $0.id == cpId }
+    }
+
+    private var candidateExistingMatches: [BankTransaction] {
+        guard isTransferMode, let counterparty = selectedCounterparty, let amt = validAmount else { return [] }
+        var probe = originalRow
+        probe.date = date
+        probe.transactionType = txType
+        probe.entrySide = (txType == .adjustment) ? entrySide : txType.defaultSide
+        probe.amount = amt
+        return BankStatementImportEngine.findMatchingUnlinkedCounterpartyTransactions(for: probe, in: counterparty)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                Section("Inter-Bank Transfer") {
+                    if otherAccounts.isEmpty {
+                        Text("Add another Bank Account or Cash Wallet to link this entry as an Inter-Bank Transfer.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Toggle("Make Inter-Bank Transfer", isOn: $isTransferMode)
+                            .tint(.indigo)
+
+                        if isTransferMode {
+                            Picker("Transfer Direction", selection: $txType) {
+                                Text("Transfer Out (This → Other)").tag(BankTransactionType.bankTransferOut)
+                                Text("Transfer In (Other → This)").tag(BankTransactionType.bankTransferIn)
+                            }
+                            .pickerStyle(.segmented)
+
+                            Picker("Other Account", selection: $counterpartyAccountId) {
+                                ForEach(otherAccounts) { acc in
+                                    Text("\(acc.displayTitle) (\(acc.maskedAccountNumber))")
+                                        .tag(acc.id as UUID?)
+                                }
+                            }
+
+                            if let cp = selectedCounterparty, let amt = validAmount {
+                                let isOut = txType == .bankTransferOut
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Both Accounts Will Reflect This Transfer:")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.indigo)
+                                    Text("• \(currentAccount?.nickname ?? "Current"): \(isOut ? "-" : "+")\(amt.formattedINR()) (\(isOut ? "Transfer Out" : "Transfer In"))")
+                                        .font(.caption2)
+                                        .foregroundStyle(isOut ? AppTheme.loss : AppTheme.profit)
+                                    Text("• \(cp.nickname): \(isOut ? "+" : "-")\(amt.formattedINR()) (\(isOut ? "Transfer In" : "Transfer Out"))")
+                                        .font(.caption2)
+                                        .foregroundStyle(isOut ? AppTheme.profit : AppTheme.loss)
+                                }
+                                .padding(.vertical, 4)
+                            }
+
+                            if !candidateExistingMatches.isEmpty {
+                                Picker("Counterparty Handling", selection: $linkedCounterpartyTransactionId) {
+                                    Text("Create New Entry in Other Bank").tag(nil as UUID?)
+                                    ForEach(candidateExistingMatches) { match in
+                                        Text("Link Existing: \(match.transactionDate.formatted(date: .abbreviated, time: .omitted)) · \(match.txDescription)")
+                                            .tag(match.id as UUID?)
+                                    }
+                                }
+                                Text("Matching unlinked entry found in \(selectedCounterparty?.nickname ?? "other bank"). You can pair with it directly so balances aren't double-counted.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 Section("Row #\(originalRow.rowIndex)") {
                     DatePicker("Transaction Date", selection: $date, displayedComponents: .date)
 
-                    Picker("Type", selection: $txType) {
-                        Section("Credit (+ Balance)") {
-                            ForEach(BankTransactionType.manualCreditTypes(forCashAccount: isCashAccount)) { t in
-                                Label(t.rawValue, systemImage: t.icon).tag(t)
+                    if !isTransferMode {
+                        Picker("Type", selection: $txType) {
+                            Section("Credit (+ Balance)") {
+                                ForEach(BankTransactionType.manualCreditTypes(forCashAccount: isCashAccount)) { t in
+                                    Label(t.rawValue, systemImage: t.icon).tag(t)
+                                }
+                                Label(BankTransactionType.bankTransferIn.rawValue, systemImage: BankTransactionType.bankTransferIn.icon)
+                                    .tag(BankTransactionType.bankTransferIn)
                             }
-                            Label(BankTransactionType.bankTransferIn.rawValue, systemImage: BankTransactionType.bankTransferIn.icon)
-                                .tag(BankTransactionType.bankTransferIn)
-                        }
-                        Section("Debit (- Balance)") {
-                            ForEach(BankTransactionType.manualDebitTypes(forCashAccount: isCashAccount)) { t in
-                                Label(t.rawValue, systemImage: t.icon).tag(t)
+                            Section("Debit (- Balance)") {
+                                ForEach(BankTransactionType.manualDebitTypes(forCashAccount: isCashAccount)) { t in
+                                    Label(t.rawValue, systemImage: t.icon).tag(t)
+                                }
+                                Label(BankTransactionType.bankTransferOut.rawValue, systemImage: BankTransactionType.bankTransferOut.icon)
+                                    .tag(BankTransactionType.bankTransferOut)
                             }
-                            Label(BankTransactionType.bankTransferOut.rawValue, systemImage: BankTransactionType.bankTransferOut.icon)
-                                .tag(BankTransactionType.bankTransferOut)
+                            Section("Flexible") {
+                                Label(BankTransactionType.adjustment.rawValue, systemImage: BankTransactionType.adjustment.icon)
+                                    .tag(BankTransactionType.adjustment)
+                            }
                         }
-                        Section("Flexible") {
-                            Label(BankTransactionType.adjustment.rawValue, systemImage: BankTransactionType.adjustment.icon)
-                                .tag(BankTransactionType.adjustment)
-                        }
-                    }
 
-                    if txType == .adjustment {
-                        Picker("Direction", selection: $entrySide) {
-                            Text("Credit (+ Balance)").tag(LedgerEntrySide.credit)
-                            Text("Debit (- Balance)").tag(LedgerEntrySide.debit)
+                        if txType == .adjustment {
+                            Picker("Direction", selection: $entrySide) {
+                                Text("Credit (+ Balance)").tag(LedgerEntrySide.credit)
+                                Text("Debit (- Balance)").tag(LedgerEntrySide.debit)
+                            }
+                            .pickerStyle(.segmented)
+                        } else {
+                            LabeledContent("Effect on Balance") {
+                                Text(txType.defaultSide == .credit ? "Credit (+ Balance)" : "Debit (- Balance)")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(txType.defaultSide == .credit ? AppTheme.profit : AppTheme.loss)
+                            }
                         }
-                        .pickerStyle(.segmented)
                     } else {
-                        LabeledContent("Effect on Balance") {
-                            Text(txType.defaultSide == .credit ? "Credit (+ Balance)" : "Debit (- Balance)")
+                        LabeledContent("Effect on Current Account") {
+                            Text(txType == .bankTransferIn ? "Credit (+ Balance)" : "Debit (- Balance)")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(txType.defaultSide == .credit ? AppTheme.profit : AppTheme.loss)
+                                .foregroundStyle(txType == .bankTransferIn ? AppTheme.profit : AppTheme.loss)
                         }
                     }
 
                     TextField(txType == .interestCredit ? "Gross Interest Amount (₹)" : "Amount (₹)", text: $amountStr)
                         .keyboardType(.decimalPad)
 
-                    if txType == .interestCredit && !isCashAccount {
+                    if !isTransferMode && txType == .interestCredit && !isCashAccount {
                         TextField("TDS Deducted (₹)", text: $tdsStr)
                             .keyboardType(.decimalPad)
                     }
@@ -1362,21 +1592,51 @@ private struct EditParsedBankImportRowSheet: View {
                         copy.transactionType = txType
                         copy.entrySide = (txType == .adjustment) ? entrySide : txType.defaultSide
                         copy.amount = validAmount
-                        copy.tdsAmount = max(.zero, BankStatementImportEngine.parseDecimal(tdsStr) ?? .zero)
+                        copy.tdsAmount = isTransferMode ? .zero : max(.zero, BankStatementImportEngine.parseDecimal(tdsStr) ?? .zero)
                         let cleanDesc = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
                         copy.descriptionText = cleanDesc.isEmpty ? txType.rawValue : cleanDesc
                         let cleanRef = referenceNumber.trimmingCharacters(in: .whitespacesAndNewlines)
                         copy.referenceNumber = cleanRef.isEmpty ? nil : cleanRef
                         let cleanNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
                         copy.notes = cleanNotes.isEmpty ? nil : cleanNotes
+                        if isTransferMode, let cpId = counterpartyAccountId {
+                            copy.counterpartyAccountId = cpId
+                            copy.linkedCounterpartyTransactionId = candidateExistingMatches.contains(where: { $0.id == linkedCounterpartyTransactionId })
+                                ? linkedCounterpartyTransactionId
+                                : nil
+                        } else {
+                            copy.counterpartyAccountId = nil
+                            copy.linkedCounterpartyTransactionId = nil
+                        }
                         copy.validationError = nil
                         copy.isSelected = true
                         onSave(copy)
                         dismiss()
                     }
                     .bold()
-                    .disabled(validAmount == nil)
+                    .disabled(validAmount == nil || (isTransferMode && counterpartyAccountId == nil))
                 }
+            }
+            .onChange(of: isTransferMode) { _, enabled in
+                if enabled {
+                    if !txType.isTransfer {
+                        txType = (entrySide == .credit) ? .bankTransferIn : .bankTransferOut
+                    }
+                    if counterpartyAccountId == nil {
+                        counterpartyAccountId = otherAccounts.first?.id
+                    }
+                } else {
+                    counterpartyAccountId = nil
+                    linkedCounterpartyTransactionId = nil
+                    if txType == .bankTransferOut {
+                        txType = .withdrawal
+                    } else if txType == .bankTransferIn {
+                        txType = .deposit
+                    }
+                }
+            }
+            .onChange(of: counterpartyAccountId) { _, _ in
+                linkedCounterpartyTransactionId = nil
             }
             .onChange(of: txType) { oldVal, newVal in
                 if newVal != .adjustment {
@@ -1384,6 +1644,11 @@ private struct EditParsedBankImportRowSheet: View {
                 }
                 if descriptionText.trimmingCharacters(in: .whitespacesAndNewlines) == oldVal.rawValue {
                     descriptionText = newVal.rawValue
+                }
+                if isTransferMode && !newVal.isTransfer {
+                    isTransferMode = false
+                    counterpartyAccountId = nil
+                    linkedCounterpartyTransactionId = nil
                 }
             }
         }
@@ -1419,7 +1684,16 @@ private struct BankImportResultSummarySheet: View {
                         metricCard(
                             title: "Imported Entries",
                             value: "\(report.totalImportedCount) Rows",
-                            subtitle: report.skippedDuplicateCount > 0 ? "\(report.skippedDuplicateCount) duplicate(s) skipped" : "All added cleanly",
+                            subtitle: {
+                                var parts: [String] = []
+                                if report.pairedTransferCount > 0 {
+                                    parts.append("\(report.pairedTransferCount) paired transfer(s)")
+                                }
+                                if report.skippedDuplicateCount > 0 {
+                                    parts.append("\(report.skippedDuplicateCount) dup(s) skipped")
+                                }
+                                return parts.isEmpty ? "All added cleanly" : parts.joined(separator: " · ")
+                            }(),
                             color: AppTheme.accent
                         )
                         metricCard(
