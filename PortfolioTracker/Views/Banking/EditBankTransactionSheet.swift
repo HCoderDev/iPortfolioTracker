@@ -10,12 +10,14 @@ struct EditBankTransactionSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Query(filter: #Predicate<ExpenseCategory> { !$0.isArchived }, sort: \ExpenseCategory.name) private var activeExpenseCategories: [ExpenseCategory]
+    @Query(sort: \BankAccount.nickname) private var allAccounts: [BankAccount]
     
     let transaction: BankTransaction
     
     @State private var txType: BankTransactionType = .deposit
     @State private var linkedIncome: PassiveIncomeEntry?
     @State private var linkedFDInterest: FDInterestTransaction?
+    @State private var existingPeerTransaction: BankTransaction?
     @State private var amountStr = ""
     @State private var tdsStr = ""
     @State private var date = Date()
@@ -23,6 +25,11 @@ struct EditBankTransactionSheet: View {
     @State private var referenceNumber = ""
     @State private var notes = ""
     @State private var entrySide: LedgerEntrySide = .credit
+    @State private var isTransferMode = false
+    @State private var isTransferOut = true
+    @State private var selectedCounterpartyAccount: BankAccount?
+    @State private var selectedExistingPeerToLink: BankTransaction?
+    @State private var deletePeerWhenUnlinking = true
     @State private var linkAsExpense = false
     @State private var selectedExpenseCategory: ExpenseCategory?
     @State private var expenseMerchant = ""
@@ -31,6 +38,15 @@ struct EditBankTransactionSheet: View {
     
     private var isCashAccount: Bool {
         transaction.account?.isCashInHand == true || transaction.account?.accountType == .cash
+    }
+
+    private var otherAccounts: [BankAccount] {
+        let curId = transaction.account?.id
+        return allAccounts.filter { acc in
+            guard acc.id != curId else { return false }
+            if acc.status != .archived { return true }
+            return acc.id == transaction.counterpartyAccountId || acc.id == existingPeerTransaction?.account?.id
+        }
     }
 
     private var creditTypes: [BankTransactionType] {
@@ -42,10 +58,14 @@ struct EditBankTransactionSheet: View {
     }
     
     private var effectiveSide: LedgerEntrySide {
-        txType == .adjustment ? entrySide : txType.defaultSide
+        if isTransferMode {
+            return isTransferOut ? .debit : .credit
+        }
+        return txType == .adjustment ? entrySide : txType.defaultSide
     }
 
     private var isEligibleForExpenseLinking: Bool {
+        if isTransferMode || txType.isTransfer { return false }
         if txType == .adjustment {
             return entrySide == .debit
         }
@@ -57,7 +77,7 @@ struct EditBankTransactionSheet: View {
     }
 
     private var showsTDSField: Bool {
-        linkedFDInterest != nil || txType == .interestCredit
+        !isTransferMode && (linkedFDInterest != nil || txType == .interestCredit)
     }
     
     private var isTransfer: Bool {
@@ -65,12 +85,27 @@ struct EditBankTransactionSheet: View {
     }
 
     private var isTypeLocked: Bool {
-        isTransfer ||
         linkedFDInterest != nil ||
         transaction.linkedFDId != nil ||
         transaction.linkedCreditCardTransactionId != nil ||
         transaction.transactionType == .openingBalance ||
         transaction.transactionType == .fdRenewal
+    }
+
+    private var matchingUnlinkedPeers: [BankTransaction] {
+        guard isTransferMode,
+              transaction.transferGroupId == nil,
+              let cp = selectedCounterpartyAccount,
+              let amt = Decimal(string: amountStr.trimmingCharacters(in: .whitespaces)),
+              amt > 0 else {
+            return []
+        }
+        return BankingService.matchingUnlinkedPeers(
+            forDate: date,
+            amount: amt,
+            isTransferOut: isTransferOut,
+            in: cp
+        )
     }
     
     private var deleteConfirmationMessage: String {
@@ -93,29 +128,35 @@ struct EditBankTransactionSheet: View {
                     LabeledContent("Account", value: transaction.account?.displayTitle ?? "—")
                     if isTypeLocked {
                         LabeledContent("Type", value: transaction.transactionType.rawValue)
-                        Text("Transaction type is locked for opening balances, inter-account transfers, fixed deposits, and credit card bill payments.")
+                        Text("Transaction type is locked for opening balances, fixed deposits, and credit card bill payments (amount, date, and details remain editable).")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                    } else {
+                    } else if !isTransferMode {
                         Picker("Type", selection: $txType) {
                             Section("Credit (+ Balance)") {
                                 ForEach(creditTypes) { t in
                                     Label(t.rawValue, systemImage: t.icon).tag(t)
                                 }
+                                Label(BankTransactionType.bankTransferIn.rawValue, systemImage: BankTransactionType.bankTransferIn.icon)
+                                    .tag(BankTransactionType.bankTransferIn)
                             }
                             Section("Debit (- Balance)") {
                                 ForEach(debitTypes) { t in
                                     Label(t.rawValue, systemImage: t.icon).tag(t)
                                 }
+                                Label(BankTransactionType.bankTransferOut.rawValue, systemImage: BankTransactionType.bankTransferOut.icon)
+                                    .tag(BankTransactionType.bankTransferOut)
                             }
                             Section("Flexible") {
                                 Label(BankTransactionType.adjustment.rawValue, systemImage: BankTransactionType.adjustment.icon)
                                     .tag(BankTransactionType.adjustment)
                             }
                         }
+                    } else {
+                        LabeledContent("Type", value: isTransferOut ? BankTransactionType.bankTransferOut.rawValue : BankTransactionType.bankTransferIn.rawValue)
                     }
 
-                    if !isTypeLocked && effectiveSide == .credit && !showsTDSField && !txType.isInterestIncome && !txType.isInvestmentFlow {
+                    if !isTypeLocked && !isTransferMode && effectiveSide == .credit && !showsTDSField && !txType.isInterestIncome && !txType.isInvestmentFlow {
                         Toggle(
                             "Mark as Salary Income",
                             isOn: Binding(
@@ -139,24 +180,79 @@ struct EditBankTransactionSheet: View {
                             .clipShape(Capsule())
                     }
 
-                    if isTransfer {
-                        Label("Paired transfer: edits to amount/date sync to the counterparty account.", systemImage: "arrow.left.arrow.right")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.accent)
-                    }
-                    if linkedFDInterest != nil || txType == .interestCredit {
+                    if !isTransferMode && (linkedFDInterest != nil || txType == .interestCredit) {
                         Label("Synced with Passive Income: interest edits update gross interest, TDS, and net credit.", systemImage: "indianrupeesign.circle")
                             .font(.caption)
                             .foregroundStyle(AppTheme.profit)
-                    } else if !isTypeLocked && effectiveSide == .credit {
+                    } else if !isTypeLocked && !isTransferMode && effectiveSide == .credit {
                         Label("Statement credit only — not counted as Bank Passive Income (dividends & other passive incomes are tracked separately).", systemImage: "info.circle")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
+
+                if !isTypeLocked && (!otherAccounts.isEmpty || isTransfer) {
+                    Section("Inter-Bank Transfer") {
+                        Toggle("Linked Inter-Bank Transfer", isOn: $isTransferMode)
+                            .tint(.indigo)
+
+                        if isTransferMode {
+                            Picker("Direction", selection: $isTransferOut) {
+                                Text("Transfer Out (This → Other)").tag(true)
+                                Text("Transfer In (Other → This)").tag(false)
+                            }
+                            .pickerStyle(.segmented)
+
+                            Picker("Other Account", selection: $selectedCounterpartyAccount) {
+                                if selectedCounterpartyAccount == nil {
+                                    Text("Select Account").tag(nil as BankAccount?)
+                                }
+                                ForEach(otherAccounts) { acc in
+                                    Text("\(acc.displayTitle) (\(acc.maskedAccountNumber))")
+                                        .tag(acc as BankAccount?)
+                                }
+                            }
+
+                            if let cp = selectedCounterpartyAccount,
+                               let amt = Decimal(string: amountStr.trimmingCharacters(in: .whitespaces)),
+                               amt > 0 {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(isTransfer ? "Both Accounts Will Update Automatically:" : "Linked Transfer Impact:")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.indigo)
+                                    Text("• \(transaction.account?.nickname ?? "Current"): \(isTransferOut ? "-" : "+")\(amt.formattedINR()) (\(isTransferOut ? "Transfer Out" : "Transfer In"))")
+                                        .font(.caption2)
+                                        .foregroundStyle(isTransferOut ? AppTheme.loss : AppTheme.profit)
+                                    Text("• \(cp.nickname): \(isTransferOut ? "+" : "-")\(amt.formattedINR()) (\(isTransferOut ? "Transfer In" : "Transfer Out"))")
+                                        .font(.caption2)
+                                        .foregroundStyle(isTransferOut ? AppTheme.profit : AppTheme.loss)
+                                }
+                                .padding(.vertical, 2)
+                            }
+
+                            if transaction.transferGroupId == nil && !matchingUnlinkedPeers.isEmpty {
+                                Picker("Counterparty Entry", selection: $selectedExistingPeerToLink) {
+                                    Text("Create New Paired Entry").tag(nil as BankTransaction?)
+                                    ForEach(matchingUnlinkedPeers) { peer in
+                                        Text("Pair Existing: \(peer.transactionDate.formatted(date: .abbreviated, time: .omitted)) · \(peer.txDescription)")
+                                            .tag(peer as BankTransaction?)
+                                    }
+                                }
+                            }
+                        } else if isTransfer {
+                            Picker("Other Bank's Paired Entry", selection: $deletePeerWhenUnlinking) {
+                                Text("Delete Counterparty Entry").tag(true)
+                                Text("Keep as Standalone Entry").tag(false)
+                            }
+                            Text("Unlinking converts this entry to \(txType.rawValue) and \(deletePeerWhenUnlinking ? "removes" : "keeps standalone") the matching entry in \(existingPeerTransaction?.account?.displayTitle ?? "the other bank").")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 
                 Section("Edit Details") {
-                    if !isTypeLocked && txType == .adjustment {
+                    if !isTypeLocked && !isTransferMode && txType == .adjustment {
                         Picker("Direction", selection: $entrySide) {
                             Text("Credit (+ Balance)").tag(LedgerEntrySide.credit)
                             Text("Debit (- Balance)").tag(LedgerEntrySide.debit)
@@ -223,7 +319,7 @@ struct EditBankTransactionSheet: View {
                         saveChanges()
                     }
                     .bold()
-                    .disabled(!isValidAmount)
+                    .disabled(!canSave)
                 }
             }
             .onAppear {
@@ -255,6 +351,30 @@ struct EditBankTransactionSheet: View {
                 notes = transaction.notes ?? ""
                 entrySide = transaction.entrySide
                 try? BankingService.seedDefaultExpenseCategoriesIfNeeded(in: modelContext)
+                if let groupID = transaction.transferGroupId {
+                    var peerDesc = FetchDescriptor<BankTransaction>(
+                        predicate: #Predicate { $0.transferGroupId == groupID && $0.id != targetTxID }
+                    )
+                    peerDesc.fetchLimit = 1
+                    let peer = (try? modelContext.fetch(peerDesc))?.first
+                    existingPeerTransaction = peer
+                    isTransferMode = true
+                    isTransferOut = (transaction.transactionType == .bankTransferOut || transaction.entrySide == .debit)
+                    if let peerAcc = peer?.account {
+                        selectedCounterpartyAccount = peerAcc
+                    } else if let cpId = transaction.counterpartyAccountId {
+                        selectedCounterpartyAccount = otherAccounts.first { $0.id == cpId }
+                    }
+                } else {
+                    existingPeerTransaction = nil
+                    isTransferMode = false
+                    isTransferOut = (transaction.entrySide == .debit)
+                    if let cpId = transaction.counterpartyAccountId {
+                        selectedCounterpartyAccount = otherAccounts.first { $0.id == cpId }
+                    } else {
+                        selectedCounterpartyAccount = otherAccounts.first
+                    }
+                }
                 var expDesc: FetchDescriptor<ExpenseEntry>
                 if let expId = transaction.linkedExpenseId {
                     expDesc = FetchDescriptor<ExpenseEntry>(predicate: #Predicate { $0.id == expId || $0.linkedBankTransactionId == targetTxID })
@@ -271,6 +391,36 @@ struct EditBankTransactionSheet: View {
                     selectedExpenseCategory = activeExpenseCategories.first
                 }
             }
+            .onChange(of: isTransferMode) { _, enabled in
+                guard !isTypeLocked else { return }
+                if enabled {
+                    isTransferOut = (entrySide == .debit || txType == .bankTransferOut)
+                    txType = isTransferOut ? .bankTransferOut : .bankTransferIn
+                    entrySide = isTransferOut ? .debit : .credit
+                    linkAsExpense = false
+                    if selectedCounterpartyAccount == nil {
+                        selectedCounterpartyAccount = otherAccounts.first
+                    }
+                } else {
+                    selectedExistingPeerToLink = nil
+                    if txType == .bankTransferOut {
+                        txType = .withdrawal
+                        entrySide = .debit
+                    } else if txType == .bankTransferIn {
+                        txType = .deposit
+                        entrySide = .credit
+                    }
+                }
+            }
+            .onChange(of: isTransferOut) { _, out in
+                guard isTransferMode else { return }
+                txType = out ? .bankTransferOut : .bankTransferIn
+                entrySide = out ? .debit : .credit
+                selectedExistingPeerToLink = nil
+            }
+            .onChange(of: selectedCounterpartyAccount?.id) { _, _ in
+                selectedExistingPeerToLink = nil
+            }
             .onChange(of: txType) { oldVal, newVal in
                 guard !isTypeLocked else { return }
                 if newVal != .adjustment {
@@ -281,6 +431,9 @@ struct EditBankTransactionSheet: View {
                 }
                 if descriptionText.trimmingCharacters(in: .whitespacesAndNewlines) == oldVal.rawValue {
                     descriptionText = newVal.rawValue
+                }
+                if !isTransferMode && newVal.isTransfer && !otherAccounts.isEmpty {
+                    isTransferOut = (newVal == .bankTransferOut)
                 }
             }
             .confirmationDialog("Delete Statement Entry?", isPresented: $showDeleteConfirmation, titleVisibility: .visible) {
@@ -309,14 +462,27 @@ struct EditBankTransactionSheet: View {
         }
         return amt > 0
     }
+
+    private var canSave: Bool {
+        guard isValidAmount else { return false }
+        if isTransferMode {
+            guard let cp = selectedCounterpartyAccount, cp.id != transaction.account?.id else { return false }
+        }
+        return true
+    }
     
     private func saveChanges() {
         guard let amt = Decimal(string: amountStr.trimmingCharacters(in: .whitespaces)) else { return }
         let tds = showsTDSField
             ? (Decimal(string: tdsStr.trimmingCharacters(in: .whitespaces)) ?? Decimal.zero)
             : nil
-        let updatedType: BankTransactionType? = isTypeLocked ? nil : txType
-        let updatedSide: LedgerEntrySide? = isTypeLocked ? nil : (txType == .adjustment ? entrySide : txType.defaultSide)
+        let targetType: BankTransactionType = isTransferMode
+            ? (isTransferOut ? .bankTransferOut : .bankTransferIn)
+            : txType
+        let updatedType: BankTransactionType? = isTypeLocked ? nil : targetType
+        let updatedSide: LedgerEntrySide? = isTypeLocked
+            ? nil
+            : (targetType == .adjustment ? entrySide : targetType.defaultSide)
         do {
             try BankingService.updateBankTransaction(
                 transaction,
@@ -330,6 +496,25 @@ struct EditBankTransactionSheet: View {
                 tdsAmount: tds,
                 in: modelContext
             )
+
+            if !isTypeLocked {
+                if isTransferMode, let cp = selectedCounterpartyAccount {
+                    try BankingService.applyTransferLinkage(
+                        for: transaction,
+                        counterparty: cp,
+                        isTransferOut: isTransferOut,
+                        existingUnlinkedPeer: transaction.transferGroupId == nil ? selectedExistingPeerToLink : nil,
+                        in: modelContext
+                    )
+                } else if transaction.transferGroupId != nil {
+                    try BankingService.unlinkTransferRelationship(
+                        for: transaction,
+                        deleteCounterpartyEntry: deletePeerWhenUnlinking,
+                        in: modelContext
+                    )
+                }
+            }
+
             if isEligibleForExpenseLinking {
                 try BankingService.setExpenseLink(
                     for: transaction,

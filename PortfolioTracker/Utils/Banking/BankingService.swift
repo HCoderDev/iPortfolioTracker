@@ -626,6 +626,213 @@ final class BankingService {
         try context.save()
         return (debitTx, creditTx)
     }
+
+    /// Updates an existing transfer's direction or counterparty bank, or converts a standalone
+    /// bank transaction into a paired Inter-Bank Transfer (optionally linking an existing unlinked peer).
+    static func applyTransferLinkage(
+        for tx: BankTransaction,
+        counterparty: BankAccount,
+        isTransferOut: Bool,
+        existingUnlinkedPeer: BankTransaction? = nil,
+        in context: ModelContext
+    ) throws {
+        guard let currentAccount = tx.account else {
+            throw BankingError.missingBankAccount
+        }
+        guard currentAccount.id != counterparty.id else {
+            throw BankingError.sameAccountTransfer
+        }
+
+        let targetTxID = tx.id
+        let newTxType: BankTransactionType = isTransferOut ? .bankTransferOut : .bankTransferIn
+        let newSide: LedgerEntrySide = isTransferOut ? .debit : .credit
+        let peerType: BankTransactionType = isTransferOut ? .bankTransferIn : .bankTransferOut
+        let peerSide: LedgerEntrySide = isTransferOut ? .credit : .debit
+
+        tx.transactionType = newTxType
+        tx.entrySide = newSide
+        tx.counterpartyAccountId = counterparty.id
+
+        let isGenericDesc = tx.txDescription.isEmpty ||
+            tx.txDescription.hasPrefix("Transfer to ") ||
+            tx.txDescription.hasPrefix("Transfer from ") ||
+            BankTransactionType.allCases.contains { $0.rawValue.caseInsensitiveCompare(tx.txDescription) == .orderedSame }
+        if isGenericDesc {
+            tx.txDescription = isTransferOut
+                ? "Transfer to \(counterparty.displayTitle)"
+                : "Transfer from \(counterparty.displayTitle)"
+        }
+
+        let stamp = Date().formatted(date: .abbreviated, time: .shortened)
+
+        if let existingGroupID = tx.transferGroupId {
+            let peerDesc = FetchDescriptor<BankTransaction>(
+                predicate: #Predicate { $0.transferGroupId == existingGroupID && $0.id != targetTxID }
+            )
+            let peers = (try? context.fetch(peerDesc)) ?? []
+            if let primaryPeer = peers.first {
+                // Remove extra stale duplicates if any ever existed
+                for extra in peers.dropFirst() {
+                    if let acc = extra.account {
+                        acc.transactions.removeAll { $0.id == extra.id }
+                        acc.updatedAt = Date()
+                    }
+                    context.delete(extra)
+                }
+
+                if primaryPeer.account?.id != counterparty.id {
+                    if let oldAcc = primaryPeer.account {
+                        oldAcc.transactions.removeAll { $0.id == primaryPeer.id }
+                        oldAcc.updatedAt = Date()
+                    }
+                    primaryPeer.account = counterparty
+                    counterparty.transactions.append(primaryPeer)
+                }
+
+                primaryPeer.transactionType = peerType
+                primaryPeer.entrySide = peerSide
+                primaryPeer.amount = tx.amount
+                primaryPeer.transactionDate = tx.transactionDate
+                primaryPeer.counterpartyAccountId = currentAccount.id
+                primaryPeer.referenceNumber = tx.referenceNumber
+                primaryPeer.notes = tx.notes
+                let peerGeneric = primaryPeer.txDescription.isEmpty ||
+                    primaryPeer.txDescription.hasPrefix("Transfer to ") ||
+                    primaryPeer.txDescription.hasPrefix("Transfer from ")
+                if peerGeneric {
+                    primaryPeer.txDescription = isTransferOut
+                        ? "Transfer from \(currentAccount.displayTitle)"
+                        : "Transfer to \(currentAccount.displayTitle)"
+                }
+                primaryPeer.auditLog = (primaryPeer.auditLog ?? "") + "\nSynced transfer update on \(stamp)"
+            } else {
+                let createdPeer = BankTransaction(
+                    transactionDate: tx.transactionDate,
+                    transactionType: peerType,
+                    entrySide: peerSide,
+                    amount: tx.amount,
+                    account: counterparty,
+                    counterpartyAccountId: currentAccount.id,
+                    transferGroupId: existingGroupID,
+                    referenceNumber: tx.referenceNumber,
+                    txDescription: isTransferOut
+                        ? "Transfer from \(currentAccount.displayTitle)"
+                        : "Transfer to \(currentAccount.displayTitle)",
+                    notes: tx.notes
+                )
+                context.insert(createdPeer)
+                counterparty.transactions.append(createdPeer)
+            }
+        } else {
+            let groupID = UUID()
+            tx.transferGroupId = groupID
+
+            if let matchPeer = existingUnlinkedPeer,
+               matchPeer.transferGroupId == nil,
+               matchPeer.account?.id == counterparty.id,
+               matchPeer.id != tx.id {
+                matchPeer.transferGroupId = groupID
+                matchPeer.counterpartyAccountId = currentAccount.id
+                matchPeer.transactionType = peerType
+                matchPeer.entrySide = peerSide
+                matchPeer.amount = tx.amount
+                matchPeer.transactionDate = tx.transactionDate
+                if matchPeer.referenceNumber == nil {
+                    matchPeer.referenceNumber = tx.referenceNumber
+                }
+                matchPeer.auditLog = (matchPeer.auditLog ?? "") + "\nPaired as transfer on \(stamp)"
+            } else {
+                let createdPeer = BankTransaction(
+                    transactionDate: tx.transactionDate,
+                    transactionType: peerType,
+                    entrySide: peerSide,
+                    amount: tx.amount,
+                    account: counterparty,
+                    counterpartyAccountId: currentAccount.id,
+                    transferGroupId: groupID,
+                    referenceNumber: tx.referenceNumber,
+                    txDescription: isTransferOut
+                        ? "Transfer from \(currentAccount.displayTitle)"
+                        : "Transfer to \(currentAccount.displayTitle)",
+                    notes: tx.notes
+                )
+                context.insert(createdPeer)
+                counterparty.transactions.append(createdPeer)
+            }
+        }
+
+        currentAccount.updatedAt = Date()
+        counterparty.updatedAt = Date()
+        try context.save()
+    }
+
+    /// Removes the inter-bank transfer pairing from `tx`, either deleting the counterparty's
+    /// entry or leaving it behind as a standalone Deposit/Withdrawal.
+    static func unlinkTransferRelationship(
+        for tx: BankTransaction,
+        deleteCounterpartyEntry: Bool,
+        in context: ModelContext
+    ) throws {
+        guard let groupID = tx.transferGroupId else { return }
+        let targetTxID = tx.id
+        let stamp = Date().formatted(date: .abbreviated, time: .shortened)
+
+        let peerDesc = FetchDescriptor<BankTransaction>(
+            predicate: #Predicate { $0.transferGroupId == groupID && $0.id != targetTxID }
+        )
+        let peers = (try? context.fetch(peerDesc)) ?? []
+        for peer in peers {
+            if deleteCounterpartyEntry {
+                if let peerAcc = peer.account {
+                    peerAcc.transactions.removeAll { $0.id == peer.id }
+                    peerAcc.updatedAt = Date()
+                }
+                context.delete(peer)
+            } else {
+                peer.transferGroupId = nil
+                peer.counterpartyAccountId = nil
+                if peer.transactionType.isTransfer {
+                    peer.transactionType = (peer.entrySide == .credit) ? .deposit : .withdrawal
+                }
+                peer.auditLog = (peer.auditLog ?? "") + "\nUnlinked from transfer on \(stamp)"
+                peer.account?.updatedAt = Date()
+            }
+        }
+
+        tx.transferGroupId = nil
+        tx.counterpartyAccountId = nil
+        tx.account?.updatedAt = Date()
+        try context.save()
+    }
+
+    /// Finds unlinked opposite-side transactions in `counterparty` within ±3 days and ±₹0.50
+    /// so an edited transaction can optionally pair with an existing entry rather than creating a duplicate.
+    static func matchingUnlinkedPeers(
+        forDate date: Date,
+        amount: Decimal,
+        isTransferOut: Bool,
+        in counterparty: BankAccount
+    ) -> [BankTransaction] {
+        guard amount > .zero else { return [] }
+        let expectedPeerSide: LedgerEntrySide = isTransferOut ? .credit : .debit
+        let tolerance = Decimal(string: "0.50")!
+        let calendar = Calendar.current
+
+        return counterparty.transactions
+            .filter { candidate in
+                guard candidate.transferGroupId == nil else { return false }
+                guard candidate.entrySide == expectedPeerSide else { return false }
+                guard abs(candidate.amount - amount) <= tolerance else { return false }
+                let diff = abs(calendar.dateComponents([.day], from: candidate.transactionDate, to: date).day ?? 999)
+                return diff <= 3
+            }
+            .sorted { a, b in
+                let dA = abs(a.transactionDate.timeIntervalSince(date))
+                let dB = abs(b.transactionDate.timeIntervalSince(date))
+                if dA != dB { return dA < dB }
+                return a.createdAt > b.createdAt
+            }
+    }
     
     // MARK: - Fixed Deposit Creation & Periodic Payouts
     

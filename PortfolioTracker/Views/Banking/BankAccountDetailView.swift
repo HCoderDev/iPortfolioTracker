@@ -510,6 +510,14 @@ struct BankTransactionRow: View {
                             .background(AppTheme.warning.opacity(0.18))
                             .foregroundStyle(AppTheme.warning)
                             .clipShape(Capsule())
+                    } else if tx.transferGroupId != nil || tx.transactionType.isTransfer {
+                        Text(tx.transferGroupId != nil ? "TRANSFER (PAIRED)" : "TRANSFER")
+                            .font(.system(size: 8, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.indigo.opacity(0.16))
+                            .foregroundStyle(.indigo)
+                            .clipShape(Capsule())
                     } else if tx.isSalaryCredit {
                         Text("SALARY")
                             .font(.system(size: 8, weight: .bold))

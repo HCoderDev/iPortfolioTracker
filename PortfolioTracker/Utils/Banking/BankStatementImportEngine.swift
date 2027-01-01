@@ -515,25 +515,12 @@ enum BankStatementImportEngine {
         in counterparty: BankAccount
     ) -> [BankTransaction] {
         guard let rowDate = row.date, let amt = row.amount, amt > .zero else { return [] }
-        let expectedCounterpartySide: LedgerEntrySide = (row.transactionType == .bankTransferOut || row.entrySide == .debit)
-            ? .credit
-            : .debit
-        let tolerance = Decimal(string: "0.50")!
-        let calendar = Calendar.current
-
-        return counterparty.transactions
-            .filter { tx in
-                guard tx.transferGroupId == nil else { return false }
-                guard tx.entrySide == expectedCounterpartySide else { return false }
-                guard abs(tx.amount - amt) <= tolerance else { return false }
-                let diff = abs(calendar.dateComponents([.day], from: tx.transactionDate, to: rowDate).day ?? 999)
-                return diff <= 3
-            }
-            .sorted { a, b in
-                let diffA = abs(a.transactionDate.timeIntervalSince(rowDate))
-                let diffB = abs(b.transactionDate.timeIntervalSince(rowDate))
-                if diffA != diffB { return diffA < diffB }
-                return a.createdAt > b.createdAt
-            }
+        let isOut = (row.transactionType == .bankTransferOut || row.entrySide == .debit)
+        return BankingService.matchingUnlinkedPeers(
+            forDate: rowDate,
+            amount: amt,
+            isTransferOut: isOut,
+            in: counterparty
+        )
     }
 }

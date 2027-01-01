@@ -834,61 +834,74 @@ struct BankStatementImportView: View {
                     Text(item.entrySide.rawValue)
                         .font(.caption2)
                         .foregroundStyle(item.entrySide == .credit ? AppTheme.profit : AppTheme.loss)
+                        .fixedSize()
 
                     if item.tdsAmount > .zero {
                         Text("· TDS: \(item.tdsAmount.formattedINR())")
                             .font(.caption2)
                             .foregroundStyle(AppTheme.warning)
+                            .fixedSize()
                     }
                     if let ref = item.referenceNumber, !ref.isEmpty {
                         Text("· Ref: \(ref)")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
-                    Spacer()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 8) {
+                    if item.isPairedTransfer,
+                       let cpId = item.counterpartyAccountId,
+                       let cpAcc = activeAccounts.first(where: { $0.id == cpId }) {
+                        let isOut = item.transactionType == .bankTransferOut
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.left.arrow.right.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.indigo)
+                            Text(isOut ? "→ \(cpAcc.nickname)" : "← \(cpAcc.nickname)")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.indigo)
+                                .lineLimit(1)
+                            Text(item.linkedCounterpartyTransactionId != nil ? "(Linked)" : "(Paired)")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.indigo.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+
+                    Spacer(minLength: 4)
+
                     if activeAccounts.contains(where: { $0.id != resolvedAccount?.id }) {
                         Button {
                             rowEditorContext = RowEditorContext(row: item, startAsTransfer: true)
                         } label: {
-                            Label(
-                                item.isPairedTransfer ? "Transfer" : "Transfer",
-                                systemImage: "arrow.left.arrow.right"
-                            )
-                            .font(.caption2.weight(.semibold))
+                            Label("Transfer", systemImage: "arrow.left.arrow.right")
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
                         }
                         .buttonStyle(.bordered)
                         .tint(item.isPairedTransfer ? .indigo : AppTheme.accentSecondary)
                         .controlSize(.mini)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
+
                     Button {
                         rowEditorContext = RowEditorContext(row: item, startAsTransfer: false)
                     } label: {
                         Label("Edit", systemImage: "pencil")
                             .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
-                }
-
-                if item.isPairedTransfer,
-                   let cpId = item.counterpartyAccountId,
-                   let cpAcc = activeAccounts.first(where: { $0.id == cpId }) {
-                    let isOut = item.transactionType == .bankTransferOut
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.left.arrow.right.circle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.indigo)
-                        Text(isOut ? "Transfer Out → \(cpAcc.displayTitle)" : "Transfer In ← \(cpAcc.displayTitle)")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.indigo)
-                        Text(item.linkedCounterpartyTransactionId != nil ? "(Links Existing)" : "(Paired Both Banks)")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.indigo.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .fixedSize(horizontal: true, vertical: false)
                 }
 
                 if let err = item.validationError {
