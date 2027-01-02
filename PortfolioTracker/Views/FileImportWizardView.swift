@@ -151,10 +151,24 @@ struct FileImportWizardView: View {
             }
             .fileImporter(
                 isPresented: $isDocumentPickerPresented,
-                allowedContentTypes: [.commaSeparatedText, .plainText, UTType(filenameExtension: "csv")!, UTType(filenameExtension: "xlsx")!, UTType(filenameExtension: "xls")!],
+                allowedContentTypes: [
+                    .commaSeparatedText,
+                    .plainText,
+                    UTType(filenameExtension: "csv") ?? .commaSeparatedText,
+                    UTType(filenameExtension: "xlsx") ?? .data,
+                    UTType(filenameExtension: "xls") ?? .data
+                ],
                 allowsMultipleSelection: false
             ) { result in
                 handleFileSelection(result: result)
+            }
+            .alert("Import Error", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK") { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
             }
             .sheet(item: $postImportReport) { report in
                 ImportResultSummarySheet(
@@ -1074,18 +1088,23 @@ struct FileImportWizardView: View {
             
             selectedFileURL = url
             selectedFileName = url.lastPathComponent
+            sheetNames = []
+            selectedSheetName = ""
+            fileRawGrid = []
+            columnMappings.removeAll()
+            txTypeMappings.removeAll()
+            assetMappings.removeAll()
+            parsedRows.removeAll()
+            headerRowOffset = 0
             
-            if url.pathExtension.lowercased() == "xlsx" || url.pathExtension.lowercased() == "xls" {
-                sheetNames = XLSXParser.getSheetNames(fileURL: url)
-                selectedSheetName = sheetNames.first ?? ""
-                fileRawGrid = XLSXParser.parse(fileURL: url, sheetName: selectedSheetName)
-            } else {
-                sheetNames = []
-                selectedSheetName = ""
-                if let fileData = try? Data(contentsOf: url),
-                   let content = String(data: fileData, encoding: .utf8) ?? String(data: fileData, encoding: .ascii) ?? String(data: fileData, encoding: .windowsCP1252) {
-                    fileRawGrid = CSVParser.parse(content: content)
-                }
+            do {
+                let loaded = try CSVParser.loadTabularFile(from: url)
+                sheetNames = loaded.sheetNames
+                selectedSheetName = loaded.selectedSheetName
+                fileRawGrid = loaded.grid
+            } catch {
+                errorMessage = error.localizedDescription
+                return
             }
             
             // Auto detect initial header offset if top rows are empty
@@ -1109,6 +1128,11 @@ struct FileImportWizardView: View {
         let shouldStop = url.startAccessingSecurityScopedResource()
         defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
         fileRawGrid = XLSXParser.parse(fileURL: url, sheetName: sheetName)
+        if fileRawGrid.isEmpty {
+            errorMessage = "Worksheet '\(sheetName)' is empty or could not be parsed."
+            headerRowOffset = 0
+            return
+        }
         
         if let firstDataRowIdx = fileRawGrid.firstIndex(where: { row in
             row.contains(where: { cell in
@@ -1117,6 +1141,8 @@ struct FileImportWizardView: View {
             })
         }) {
             headerRowOffset = firstDataRowIdx
+        } else {
+            headerRowOffset = 0
         }
     }
     

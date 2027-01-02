@@ -69,7 +69,13 @@ final class AppState: ObservableObject {
         }
         
         let databaseData = try Data(contentsOf: sourceURL)
+        try SQLiteDatabaseManager.validateSQLiteDatabaseData(databaseData)
         try flushStoreToDisk()
+        
+        let fm = FileManager.default
+        let rollbackURL = fm.temporaryDirectory.appendingPathComponent("rollback-\(UUID().uuidString).db")
+        let hasRollback = (try? SQLiteDatabaseManager.createStandaloneBackup(from: storeURL, to: rollbackURL)) != nil
+        defer { try? fm.removeItem(at: rollbackURL) }
         
         isReloadingStore = true
         
@@ -77,11 +83,14 @@ final class AppState: ObservableObject {
             modelContainer = Self.makeContainer(at: storeURL, inMemory: true)
             try await Task.sleep(nanoseconds: 150_000_000)
             try SQLiteDatabaseManager.replaceDatabase(at: storeURL, with: databaseData)
-            modelContainer = Self.makeContainer(at: storeURL, inMemory: false)
+            modelContainer = try Self.makeContainerThrowing(at: storeURL, inMemory: false)
             syncFISettingsFromDatabase(backfillIfMissingInDb: false)
             storeReloadID = UUID()
             isReloadingStore = false
         } catch {
+            if hasRollback, let rollbackData = try? Data(contentsOf: rollbackURL) {
+                try? SQLiteDatabaseManager.replaceDatabase(at: storeURL, with: rollbackData)
+            }
             modelContainer = Self.makeContainer(at: storeURL, inMemory: false)
             syncFISettingsFromDatabase(backfillIfMissingInDb: false)
             storeReloadID = UUID()
@@ -193,6 +202,14 @@ final class AppState: ObservableObject {
     }
     
     private static func makeContainer(at url: URL, inMemory: Bool) -> ModelContainer {
+        do {
+            return try makeContainerThrowing(at: url, inMemory: inMemory)
+        } catch {
+            fatalError("Could not create ModelContainer: \(error)")
+        }
+    }
+
+    private static func makeContainerThrowing(at url: URL, inMemory: Bool) throws -> ModelContainer {
         let schema = Schema(modelTypes)
         let configuration: ModelConfiguration
         
@@ -214,11 +231,7 @@ final class AppState: ObservableObject {
             )
         }
         
-        do {
-            return try ModelContainer(for: schema, configurations: [configuration])
-        } catch {
-            fatalError("Could not create ModelContainer: \(error)")
-        }
+        return try ModelContainer(for: schema, configurations: [configuration])
     }
     
     private static func defaultStoreURL() -> URL {

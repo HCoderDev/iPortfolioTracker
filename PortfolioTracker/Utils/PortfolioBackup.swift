@@ -139,6 +139,44 @@ enum SQLiteDatabaseManager {
         }
     }
     
+    static func validateSQLiteDatabaseData(_ data: Data) throws {
+        let sqliteHeader = Data("SQLite format 3\0".utf8)
+        guard data.count >= 16, data.starts(with: sqliteHeader) else {
+            throw DatabaseError.invalidFileFormat(
+                message: "Invalid file format. The selected file is not a valid SQLite 3 database file."
+            )
+        }
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("validate-\(UUID().uuidString).sqlite")
+        defer {
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+        try data.write(to: tempURL, options: .atomic)
+
+        var database: OpaquePointer?
+        guard sqlite3_open_v2(tempURL.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            let msg = currentErrorMessage(for: database)
+            sqlite3_close(database)
+            throw DatabaseError.invalidFileFormat(message: "Unable to open database file: \(msg)")
+        }
+        defer { sqlite3_close(database) }
+
+        var checkStmt: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "PRAGMA quick_check(1);", -1, &checkStmt, nil) == SQLITE_OK else {
+            throw DatabaseError.invalidFileFormat(message: currentErrorMessage(for: database))
+        }
+        defer { sqlite3_finalize(checkStmt) }
+
+        guard sqlite3_step(checkStmt) == SQLITE_ROW,
+              let cStr = sqlite3_column_text(checkStmt, 0),
+              String(cString: cStr).lowercased() == "ok" else {
+            throw DatabaseError.invalidFileFormat(
+                message: "The selected SQLite database failed integrity verification."
+            )
+        }
+    }
+
     static func replaceDatabase(at url: URL, with data: Data) throws {
         try removeDatabaseFiles(at: url)
         try FileManager.default.createDirectory(
@@ -338,6 +376,7 @@ enum SQLiteDatabaseManager {
         case openFailed(message: String)
         case checkpointFailed(message: String)
         case backupFailed(message: String)
+        case invalidFileFormat(message: String)
         
         var errorDescription: String? {
             switch self {
@@ -347,6 +386,8 @@ enum SQLiteDatabaseManager {
                 return "Unable to checkpoint the SQLite database. \(message)"
             case .backupFailed(let message):
                 return "Unable to create database backup snapshot. \(message)"
+            case .invalidFileFormat(let message):
+                return message
             }
         }
     }

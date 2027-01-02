@@ -34,6 +34,7 @@ struct BulkCMPImportSheet: View {
     @State private var columnMappings: [Int: CMPTargetField] = [:]
     @State private var updatedAssetCount = 0
     @State private var showSuccessAlert = false
+    @State private var errorMessage: String?
     
     struct CMPMatchedItem: Identifiable {
         let id = UUID()
@@ -426,41 +427,48 @@ struct BulkCMPImportSheet: View {
             } message: {
                 Text("Updated Current Market Price for \(updatedAssetCount) asset(s) in your portfolio. \(totalAlreadyMatching) asset(s) were already matching and kept unchanged.")
             }
+            .alert("Import Error", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK") { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
         }
     }
     
     private func handleFileSelection(result: Result<[URL], Error>) {
-        if case .success(let urls) = result, let url = urls.first {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
             let shouldStop = url.startAccessingSecurityScopedResource()
             defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
             
             selectedFileURL = url
             selectedFileName = url.lastPathComponent
+            sheetNames = []
+            selectedSheetName = ""
+            fileRawGrid = []
+            columnMappings.removeAll()
+            matchedItems.removeAll()
+            headerRowOffset = 0
             
-            guard let fileData = try? Data(contentsOf: url) else { return }
-            
-            let ext = url.pathExtension.lowercased()
-            if ext == "xlsx" || ext == "xls" {
-                sheetNames = XLSXParser.getSheetNames(data: fileData)
-                selectedSheetName = sheetNames.first ?? ""
-                fileRawGrid = XLSXParser.parse(data: fileData, sheetName: selectedSheetName)
-                
-                if fileRawGrid.isEmpty {
-                    if let content = String(data: fileData, encoding: .utf8) ?? String(data: fileData, encoding: .ascii) ?? String(data: fileData, encoding: .windowsCP1252) {
-                        fileRawGrid = CSVParser.parse(content: content)
-                    }
-                }
-            } else {
-                sheetNames = []
-                selectedSheetName = ""
-                if let content = String(data: fileData, encoding: .utf8) ?? String(data: fileData, encoding: .ascii) ?? String(data: fileData, encoding: .windowsCP1252) {
-                    fileRawGrid = CSVParser.parse(content: content)
-                }
+            do {
+                let loaded = try CSVParser.loadTabularFile(from: url)
+                sheetNames = loaded.sheetNames
+                selectedSheetName = loaded.selectedSheetName
+                fileRawGrid = loaded.grid
+            } catch {
+                errorMessage = error.localizedDescription
+                return
             }
             
             autoDetectHeaderRow()
             autoDetectColumns()
             analyzeMatches()
+        case .failure(let err):
+            errorMessage = err.localizedDescription
         }
     }
     

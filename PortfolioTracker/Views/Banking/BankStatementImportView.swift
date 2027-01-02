@@ -1000,21 +1000,22 @@ struct BankStatementImportView: View {
 
             selectedFileURL = url
             selectedFileName = url.lastPathComponent
+            sheetNames = []
+            selectedSheetName = ""
+            fileRawGrid = []
+            columnMappings.removeAll()
+            typeOverrides.removeAll()
+            parsedRows.removeAll()
+            headerRowOffset = 0
 
-            let ext = url.pathExtension.lowercased()
-            if ext == "xlsx" || ext == "xls" {
-                sheetNames = XLSXParser.getSheetNames(fileURL: url)
-                selectedSheetName = sheetNames.first ?? ""
-                fileRawGrid = XLSXParser.parse(fileURL: url, sheetName: selectedSheetName)
-            } else {
-                sheetNames = []
-                selectedSheetName = ""
-                if let fileData = try? Data(contentsOf: url),
-                   let content = String(data: fileData, encoding: .utf8)
-                    ?? String(data: fileData, encoding: .ascii)
-                    ?? String(data: fileData, encoding: .windowsCP1252) {
-                    fileRawGrid = CSVParser.parse(content: content)
-                }
+            do {
+                let loaded = try CSVParser.loadTabularFile(from: url)
+                sheetNames = loaded.sheetNames
+                selectedSheetName = loaded.selectedSheetName
+                fileRawGrid = loaded.grid
+            } catch {
+                errorMessage = error.localizedDescription
+                return
             }
 
             detectInitialHeaderOffset()
@@ -1028,6 +1029,11 @@ struct BankStatementImportView: View {
         let shouldStop = url.startAccessingSecurityScopedResource()
         defer { if shouldStop { url.stopAccessingSecurityScopedResource() } }
         fileRawGrid = XLSXParser.parse(fileURL: url, sheetName: sheetName)
+        if fileRawGrid.isEmpty {
+            errorMessage = "Worksheet '\(sheetName)' is empty or could not be parsed."
+            headerRowOffset = 0
+            return
+        }
         detectInitialHeaderOffset()
     }
 
