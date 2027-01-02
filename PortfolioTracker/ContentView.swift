@@ -22,6 +22,7 @@ enum NavigationItem: String, CaseIterable, Identifiable {
     case rebalancer = "Rebalancer"
     case taxPlanner = "Tax Planner"
     case fiTracker = "Time to FI"
+    case appIdeas = "App Ideas"
     case brokers = "Brokers"
     case currencies = "Currencies"
     
@@ -42,6 +43,7 @@ enum NavigationItem: String, CaseIterable, Identifiable {
         case .rebalancer: return "scale.3d"
         case .taxPlanner: return "percent"
         case .fiTracker: return "flame.fill"
+        case .appIdeas: return "lightbulb.fill"
         case .brokers: return "building.columns.fill"
         case .currencies: return "dollarsign.circle.fill"
         }
@@ -182,6 +184,8 @@ struct ContentView: View {
             TaxLiabilityView()
         case .fiTracker:
             FITrackerDetailView()
+        case .appIdeas:
+            AppIdeasView()
         case .brokers:
             BrokerListView()
         case .currencies:
@@ -241,6 +245,9 @@ struct SidebarView: View {
                 }
                 NavigationLink(value: NavigationItem.taxPlanner) {
                     Label("Tax Liability Planner", systemImage: NavigationItem.taxPlanner.icon)
+                }
+                NavigationLink(value: NavigationItem.appIdeas) {
+                    Label("App Ideas", systemImage: NavigationItem.appIdeas.icon)
                 }
             }
             
@@ -523,6 +530,7 @@ private struct SidebarPortfolioSummarySection: View {
         Broker.self,
         AssetTransaction.self,
         AssetNote.self,
+        AppIdeaNote.self,
         SubCategory.self,
         StockValueAnalysis.self,
         AssetReminder.self,

@@ -236,6 +236,7 @@ final class AppState: ObservableObject {
         Broker.self,
         AssetTransaction.self,
         AssetNote.self,
+        AppIdeaNote.self,
         SubCategory.self,
         StockValueAnalysis.self,
         StockDCFAnalysis.self,

@@ -329,6 +329,38 @@ struct AssetMoreToolsView: View {
                 }
                 .buttonStyle(.plain)
                 
+                // Card 7.5: App Ideas & Feature Backlog Notes (separate from Investment Rationale Notes)
+                NavigationLink(destination: AppIdeasView()) {
+                    HStack(spacing: 16) {
+                        Image(systemName: "lightbulb.fill")
+                            .font(.title2)
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.indigo)
+                            .clipShape(Circle())
+                        
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("App Ideas & Feature Notes")
+                               .font(.headline)
+                               .foregroundStyle(.primary)
+                            Text("Keep a separate backlog of features, improvements, and tweaks to build in this app")
+                               .font(.caption)
+                               .foregroundStyle(.secondary)
+                               .multilineTextAlignment(.leading)
+                        }
+                        
+                        Spacer()
+                        
+                        Image(systemName: "chevron.right")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(16)
+                    .background(Color(.systemGray6))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+
                 // Card 8: Reminders & Watch Events
                 NavigationLink(destination: RemindersListView()) {
                     HStack(spacing: 16) {
