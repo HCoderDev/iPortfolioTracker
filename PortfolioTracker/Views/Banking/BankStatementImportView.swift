@@ -1195,6 +1195,21 @@ struct BankStatementImportView: View {
             } else if resolvedAmount == nil || (resolvedAmount ?? .zero) <= .zero {
                 item.validationError = "Missing or non-positive amount"
                 item.isSelected = false
+            } else if item.transactionType.isTransfer,
+                      let inferredCp = BankStatementImportEngine.inferCounterpartyAccount(
+                        description: item.descriptionText,
+                        notes: item.notes,
+                        currentAccountId: resolvedAccount?.id,
+                        otherAccounts: activeAccounts
+                      ) {
+                let existingMatches = BankStatementImportEngine.findMatchingUnlinkedCounterpartyTransactions(
+                    for: item,
+                    in: inferredCp
+                )
+                if let match = existingMatches.first {
+                    item.counterpartyAccountId = inferredCp.id
+                    item.linkedCounterpartyTransactionId = match.id
+                }
             }
 
             rows.append(item)
@@ -1255,11 +1270,16 @@ struct BankStatementImportView: View {
                         )
                         let groupID = UUID()
                         let prevPeerTypeRaw = peerTx.transactionTypeRaw
+                        let stamp = Date().formatted(date: .abbreviated, time: .shortened)
                         createdTx.transferGroupId = groupID
                         createdTx.counterpartyAccountId = counterparty.id
                         peerTx.transferGroupId = groupID
                         peerTx.counterpartyAccountId = account.id
                         peerTx.transactionType = (createdTx.entrySide == .debit) ? .bankTransferIn : .bankTransferOut
+                        if (peerTx.referenceNumber?.isEmpty ?? true), let ref = row.referenceNumber {
+                            peerTx.referenceNumber = ref
+                        }
+                        peerTx.auditLog = (peerTx.auditLog ?? "") + "\nPaired with \(account.displayTitle) on \(stamp)"
                         peerTx.account?.updatedAt = Date()
                         report.linkedExistingTransfers.append(
                             LinkedExistingTransferUndoRecord(
@@ -1440,12 +1460,31 @@ private struct EditParsedBankImportRowSheet: View {
         _referenceNumber = State(initialValue: row.referenceNumber ?? "")
         _notes = State(initialValue: row.notes ?? "")
 
+        let inferredCp = BankStatementImportEngine.inferCounterpartyAccount(
+            description: row.descriptionText,
+            notes: row.notes,
+            currentAccountId: currentAccount?.id,
+            otherAccounts: otherAccounts
+        )
         let cpId = (startAsTransfer && row.counterpartyAccountId == nil)
-            ? otherAccounts.first?.id
+            ? (inferredCp?.id ?? otherAccounts.first?.id)
             : row.counterpartyAccountId
-        _isTransferMode = State(initialValue: startAsTransfer || row.isPairedTransfer)
+        let initialTransferMode = startAsTransfer || row.isPairedTransfer
+        var initialLinkedPeerId = row.linkedCounterpartyTransactionId
+        if initialTransferMode, initialLinkedPeerId == nil,
+           let targetCpId = cpId,
+           let cpAcc = otherAccounts.first(where: { $0.id == targetCpId }),
+           let rowAmt = row.amount, rowAmt > .zero {
+            var probe = row
+            probe.date = row.date ?? Date()
+            probe.transactionType = initialType
+            probe.entrySide = (initialType == .adjustment) ? row.entrySide : initialType.defaultSide
+            probe.amount = rowAmt
+            initialLinkedPeerId = BankStatementImportEngine.findMatchingUnlinkedCounterpartyTransactions(for: probe, in: cpAcc).first?.id
+        }
+        _isTransferMode = State(initialValue: initialTransferMode)
         _counterpartyAccountId = State(initialValue: cpId)
-        _linkedCounterpartyTransactionId = State(initialValue: row.linkedCounterpartyTransactionId)
+        _linkedCounterpartyTransactionId = State(initialValue: initialLinkedPeerId)
     }
 
     private var isCashAccount: Bool {
@@ -1636,7 +1675,16 @@ private struct EditParsedBankImportRowSheet: View {
                         txType = (entrySide == .credit) ? .bankTransferIn : .bankTransferOut
                     }
                     if counterpartyAccountId == nil {
-                        counterpartyAccountId = otherAccounts.first?.id
+                        let inferred = BankStatementImportEngine.inferCounterpartyAccount(
+                            description: descriptionText,
+                            notes: notes,
+                            currentAccountId: currentAccount?.id,
+                            otherAccounts: otherAccounts
+                        )
+                        counterpartyAccountId = inferred?.id ?? otherAccounts.first?.id
+                    }
+                    if linkedCounterpartyTransactionId == nil {
+                        linkedCounterpartyTransactionId = candidateExistingMatches.first?.id
                     }
                 } else {
                     counterpartyAccountId = nil
@@ -1649,7 +1697,7 @@ private struct EditParsedBankImportRowSheet: View {
                 }
             }
             .onChange(of: counterpartyAccountId) { _, _ in
-                linkedCounterpartyTransactionId = nil
+                linkedCounterpartyTransactionId = isTransferMode ? candidateExistingMatches.first?.id : nil
             }
             .onChange(of: txType) { oldVal, newVal in
                 if newVal != .adjustment {

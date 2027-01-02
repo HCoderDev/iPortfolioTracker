@@ -173,18 +173,24 @@ struct BankAccountDetailView: View {
                         Text("Balance History")
                             .font(.headline)
                         Divider()
-                        Chart(balanceHistoryPoints, id: \.index) { pt in
+                        Chart(balanceHistoryPoints, id: \.date) { pt in
                             AreaMark(
                                 x: .value("Date", pt.date),
                                 y: .value("Balance", pt.balance)
                             )
-                            .foregroundStyle(AppTheme.accent.opacity(0.15))
+                            .foregroundStyle(
+                                LinearGradient(
+                                    colors: [AppTheme.accent.opacity(0.24), AppTheme.accent.opacity(0.02)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
                             LineMark(
                                 x: .value("Date", pt.date),
                                 y: .value("Balance", pt.balance)
                             )
                             .foregroundStyle(AppTheme.accent)
-                            .lineStyle(StrokeStyle(lineWidth: 2.5))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                         }
                         .chartYAxis {
                             AxisMarks { val in

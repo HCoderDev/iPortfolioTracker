@@ -467,7 +467,32 @@ enum BankStatementImportEngine {
                     return true
                 }
                 let dbDescNorm = normalizedText(tx.txDescription)
-                return !rowDescNorm.isEmpty && !dbDescNorm.isEmpty && (rowDescNorm == dbDescNorm || rowDescNorm.contains(dbDescNorm) || dbDescNorm.contains(rowDescNorm))
+                if !rowDescNorm.isEmpty && !dbDescNorm.isEmpty &&
+                    (rowDescNorm == dbDescNorm || rowDescNorm.contains(dbDescNorm) || dbDescNorm.contains(rowDescNorm)) {
+                    return true
+                }
+
+                // Match FD/TD initial payment statement debits against auto-generated FD Creation debits
+                let rowTextLower = "\(row.rawTypeString) \(row.descriptionText) \(row.notes ?? "")".lowercased()
+                if tx.transactionType == .fdCreation &&
+                    (row.transactionType == .fdCreation ||
+                     rowTextLower.contains("fixed deposit") ||
+                     rowTextLower.contains("term deposit") ||
+                     rowTextLower.contains("td initial") ||
+                     rowTextLower.contains("td payin")) {
+                    return true
+                }
+
+                // Match inter-bank transfers across differing descriptions (e.g. "Transfer to own SBI account" vs "Transfer to SBI – Shopping")
+                if row.transactionType.isTransfer && tx.transactionType.isTransfer {
+                    let bankTokens = extractBankTokens(from: "\(row.descriptionText) \(row.notes ?? "")")
+                    let dbBankTokens = extractBankTokens(from: "\(tx.txDescription) \(tx.notes ?? "")")
+                    if !bankTokens.isDisjoint(with: dbBankTokens) {
+                        return true
+                    }
+                }
+
+                return false
             }) {
                 row.duplicateStatus = .fuzzyDateShift(shiftedMatch, shiftedMatch.transactionDate)
                 row.isSelected = false
@@ -522,5 +547,90 @@ enum BankStatementImportEngine {
             isTransferOut: isOut,
             in: counterparty
         )
+    }
+
+    /// Infers the most likely counterparty `BankAccount` from transfer narration/notes when unambiguous.
+    static func inferCounterpartyAccount(
+        description: String,
+        notes: String? = nil,
+        currentAccountId: UUID?,
+        otherAccounts: [BankAccount]
+    ) -> BankAccount? {
+        let candidates = otherAccounts.filter { $0.id != currentAccountId && $0.status != .archived }
+        guard !candidates.isEmpty else { return nil }
+        let haystack = "\(description) \(notes ?? "")".lowercased()
+        guard !haystack.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+
+        // 1. Account last-4 digits match (highest confidence)
+        let digitMatches = candidates.filter { acc in
+            guard let num = acc.accountNumber?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  num.count >= 4 else { return false }
+            let suffix = String(num.suffix(4)).lowercased()
+            return haystack.contains(suffix)
+        }
+        if digitMatches.count == 1 { return digitMatches.first }
+
+        // 2. Nickname word/substring match
+        let nicknameMatches = candidates.filter { acc in
+            let nick = acc.nickname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return nick.count >= 3 && haystack.contains(nick)
+        }
+        if nicknameMatches.count == 1 { return nicknameMatches.first }
+
+        // 3. Bank name / common alias match
+        let aliases: [String: [String]] = [
+            "sbi": ["sbi", "state bank"],
+            "tmb": ["tmb", "tamilnad mercantile"],
+            "axis": ["axis", "axis bank"],
+            "hdfc": ["hdfc", "hdfc bank"],
+            "canara": ["canara", "canara bank"],
+            "icici": ["icici", "icici bank"],
+            "kotak": ["kotak"],
+            "pnb": ["pnb", "punjab national"]
+        ]
+        let bankMatches = candidates.filter { acc in
+            let bankLower = acc.bankName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !bankLower.isEmpty else { return false }
+            if containsWord(bankLower, in: haystack) {
+                return true
+            }
+            for (canonical, keys) in aliases where bankLower.contains(canonical) {
+                if keys.contains(where: { containsWord($0, in: haystack) }) {
+                    return true
+                }
+            }
+            return false
+        }
+        if bankMatches.count == 1 { return bankMatches.first }
+
+        return nil
+    }
+
+    private static func containsWord(_ token: String, in text: String) -> Bool {
+        guard !token.isEmpty else { return false }
+        let pattern = "\\b\(NSRegularExpression.escapedPattern(for: token))\\b"
+        return text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func extractBankTokens(from text: String) -> Set<String> {
+        let lower = text.lowercased()
+        let known: [(canonical: String, terms: [String])] = [
+            ("sbi", ["sbi", "state bank"]),
+            ("axis", ["axis"]),
+            ("hdfc", ["hdfc"]),
+            ("canara", ["canara"]),
+            ("tmb", ["tmb", "tamilnad mercantile"]),
+            ("icici", ["icici"]),
+            ("kotak", ["kotak"]),
+            ("pnb", ["pnb", "punjab national"]),
+            ("ippb", ["india post", "ippb"])
+        ]
+        var found = Set<String>()
+        for item in known {
+            if item.terms.contains(where: { containsWord($0, in: lower) }) {
+                found.insert(item.canonical)
+            }
+        }
+        return found
     }
 }

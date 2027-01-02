@@ -57,6 +57,9 @@ final class BankingModuleTests {
         reports.append(testEditAndDeleteBankStatementEntries())
         reports.append(testCashInHandExpensesAndInvestmentRejection())
         reports.append(testCreditCardUpperLimitExpensesAndBillPayment())
+        reports.append(testFDStatementDuplicateDeductionPreventionAndRemoval())
+        reports.append(testBankTransferCounterpartyInferenceAndImportLinking())
+        reports.append(testBalanceHistoryMonotonicDailySeries())
         return reports
     }
     
@@ -857,6 +860,211 @@ final class BankingModuleTests {
             return TestReport(name: "Credit Card Limit & Bill Pay", passed: true, message: "Credit card ₹50k upper limit, ₹8k expense marking, bill settlement & Net Worth neutrality verified.")
         } catch {
             return TestReport(name: "Credit Card Limit & Bill Pay", passed: false, message: error.localizedDescription)
+        }
+    }
+
+    // MARK: - 20. FD Statement Duplicate Deduction Detection & Removal
+
+    static func testFDStatementDuplicateDeductionPreventionAndRemoval() -> TestReport {
+        do {
+            let container = try makeInMemoryContainer()
+            let ctx = container.mainContext
+            let cal = Calendar.current
+            let dStmt = cal.date(from: DateComponents(year: 2026, month: 12, day: 5))!
+            let dFD = cal.date(from: DateComponents(year: 2026, month: 12, day: 6))!
+
+            let canara = try BankingService.createBankAccount(
+                bankName: "Canara",
+                nickname: "Savings",
+                openingBalance: Decimal(100_000),
+                openingBalanceDate: dStmt,
+                in: ctx
+            )
+
+            // 1. Imported bank statement already debited ₹25,000 for FD
+            _ = try BankingService.recordBankTransaction(
+                account: canara,
+                type: .investmentOutflow,
+                amount: Decimal(25_000),
+                date: dStmt,
+                description: "Initial payment into fixed deposit",
+                in: ctx
+            )
+
+            let matches = BankingService.matchingUnlinkedFDCreationDebits(
+                forAccount: canara,
+                amount: Decimal(25_000),
+                aroundDate: dFD
+            )
+            guard matches.count == 1 else {
+                return TestReport(name: "FD Duplicate Debit Guard", passed: false, message: "Expected 1 matching statement debit, got \(matches.count)")
+            }
+
+            // 2. If FD was mistakenly created with deductFromBankBalance = true, balance drops to ₹50,000
+            let fd = try BankingService.createFixedDeposit(
+                bankAccount: canara,
+                fdName: "Canara FD",
+                principalAmount: Decimal(25_000),
+                bookingDate: dFD,
+                tenureYears: 1,
+                interestRate: Decimal(7),
+                deductFromBankBalance: true,
+                in: ctx
+            )
+            guard canara.currentBalance == Decimal(50_000) else {
+                return TestReport(name: "FD Duplicate Debit Guard", passed: false, message: "Expected ₹50,000 after double debit, got \(canara.currentBalance)")
+            }
+
+            // 3. Removing duplicate FD Creation debit restores balance cleanly to ₹75,000
+            let removed = try BankingService.removeFDCreationBankDebit(for: fd, in: ctx)
+            guard removed == 1, !fd.deductFromBankBalance, canara.currentBalance == Decimal(75_000) else {
+                return TestReport(name: "FD Duplicate Debit Guard", passed: false, message: "Expected 1 removed debit and ₹75,000 balance, got removed=\(removed), bal=\(canara.currentBalance)")
+            }
+
+            // 4. Reverse order: FD created first -> subsequent statement import flags Dec 5 debit as shifted duplicate
+            let fd2 = try BankingService.createFixedDeposit(
+                bankAccount: canara,
+                fdName: "Canara FD #2",
+                principalAmount: Decimal(10_000),
+                bookingDate: dFD,
+                tenureYears: 1,
+                interestRate: Decimal(7),
+                deductFromBankBalance: true,
+                in: ctx
+            )
+            var importRow = ParsedBankImportRow(rowIndex: 2, rawData: [])
+            importRow.date = dStmt
+            importRow.transactionType = .investmentOutflow
+            importRow.entrySide = .debit
+            importRow.amount = Decimal(10_000)
+            importRow.descriptionText = "TD INITIAL PAYIN fixed deposit"
+            let checked = BankStatementImportEngine.detectDuplicates(rows: [importRow], existingTransactions: canara.transactions)
+            guard checked.first?.duplicateStatus.isDuplicate == true, fd2.deductFromBankBalance else {
+                return TestReport(name: "FD Duplicate Debit Guard", passed: false, message: "Expected shifted duplicate flag for FD statement debit.")
+            }
+
+            return TestReport(name: "FD Duplicate Debit Guard", passed: true, message: "Existing FD statement debit detection, auto-debit removal, and reverse import duplicate detection verified.")
+        } catch {
+            return TestReport(name: "FD Duplicate Debit Guard", passed: false, message: error.localizedDescription)
+        }
+    }
+
+    // MARK: - 21. Bank Transfer Counterparty Inference & Cross-Bank Linking
+
+    static func testBankTransferCounterpartyInferenceAndImportLinking() -> TestReport {
+        do {
+            let container = try makeInMemoryContainer()
+            let ctx = container.mainContext
+            let cal = Calendar.current
+            let d1 = cal.date(from: DateComponents(year: 2026, month: 12, day: 16))!
+            let d2 = cal.date(from: DateComponents(year: 2026, month: 12, day: 26))!
+            let d3 = cal.date(from: DateComponents(year: 2026, month: 12, day: 27))!
+
+            let axis = try BankingService.createBankAccount(bankName: "Axis", nickname: "Salary Account", openingBalance: Decimal(100_000), openingBalanceDate: d1, in: ctx)
+            let canara = try BankingService.createBankAccount(bankName: "Canara", nickname: "Savings", openingBalance: Decimal(50_000), openingBalanceDate: d1, in: ctx)
+            let sbi = try BankingService.createBankAccount(bankName: "SBI", nickname: "Shopping", openingBalance: Decimal(20_000), openingBalanceDate: d1, in: ctx)
+
+            // 1. Inferred counterparty from description matches Axis, excludes unknown IPPB
+            let inferredAxis = BankStatementImportEngine.inferCounterpartyAccount(
+                description: "Transfer from own Axis Bank account",
+                currentAccountId: canara.id,
+                otherAccounts: [axis, canara, sbi]
+            )
+            let inferredExternal = BankStatementImportEngine.inferCounterpartyAccount(
+                description: "Transfer from Hewitt Vijayan (India Post Payments Bank)",
+                currentAccountId: canara.id,
+                otherAccounts: [axis, canara, sbi]
+            )
+            guard inferredAxis?.id == axis.id, inferredExternal == nil else {
+                return TestReport(name: "Bank Transfer Counterparty & Linking", passed: false, message: "Counterparty inference mismatch.")
+            }
+
+            // 2. Unlinked Axis transfer out matches imported Canara transfer in cleanly without double debit
+            let axisOut = try BankingService.recordBankTransaction(
+                account: axis,
+                type: .bankTransferOut,
+                amount: Decimal(30_000),
+                date: d1,
+                description: "Transfer to Canara Bank account",
+                in: ctx
+            )
+            let canaraIn = try BankingService.recordBankTransaction(
+                account: canara,
+                type: .bankTransferIn,
+                amount: Decimal(30_000),
+                date: d1,
+                description: "Transfer from Axis Bank",
+                in: ctx
+            )
+            try BankingService.applyTransferLinkage(
+                for: canaraIn,
+                counterparty: axis,
+                isTransferOut: false,
+                existingUnlinkedPeer: axisOut,
+                in: ctx
+            )
+            guard axis.currentBalance == Decimal(70_000),
+                  canara.currentBalance == Decimal(80_000),
+                  axis.transactions.count == 1,
+                  canaraIn.transferGroupId != nil,
+                  canaraIn.transferGroupId == axisOut.transferGroupId else {
+                return TestReport(name: "Bank Transfer Counterparty & Linking", passed: false, message: "Transfer linkage altered balances or duplicated entry.")
+            }
+
+            // 3. Date-shifted duplicate detection across differing transfer descriptions
+            _ = try BankingService.transferBetweenAccounts(from: canara, to: sbi, amount: Decimal(6_500), date: d3, in: ctx)
+            var sbiCsvRow = ParsedBankImportRow(rowIndex: 2, rawData: [])
+            sbiCsvRow.date = d2
+            sbiCsvRow.transactionType = .bankTransferOut
+            sbiCsvRow.entrySide = .debit
+            sbiCsvRow.amount = Decimal(6_500)
+            sbiCsvRow.descriptionText = "Transfer to own SBI account"
+            let checked = BankStatementImportEngine.detectDuplicates(rows: [sbiCsvRow], existingTransactions: canara.transactions)
+            guard checked.first?.duplicateStatus.isDuplicate == true else {
+                return TestReport(name: "Bank Transfer Counterparty & Linking", passed: false, message: "Expected shifted transfer duplicate match across SBI descriptions.")
+            }
+
+            return TestReport(name: "Bank Transfer Counterparty & Linking", passed: true, message: "Counterparty bank inference, external bank exclusion, unlinked peer pairing, and shifted transfer duplicate check verified.")
+        } catch {
+            return TestReport(name: "Bank Transfer Counterparty & Linking", passed: false, message: error.localizedDescription)
+        }
+    }
+
+    // MARK: - 22. Balance History Monotonic Daily Closing Series
+
+    static func testBalanceHistoryMonotonicDailySeries() -> TestReport {
+        do {
+            let container = try makeInMemoryContainer()
+            let ctx = container.mainContext
+            let cal = Calendar.current
+            let dNov30 = cal.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 16, minute: 0))!
+            let dDec06 = cal.date(from: DateComponents(year: 2026, month: 12, day: 6, hour: 13, minute: 0))!
+            let dDec12Midnight = cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 0, minute: 0))!
+            let dDec12Morning = cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 7, minute: 20))!
+
+            // Account created on Dec 6 with ₹0 opening balance, then backdated Nov 30 & same-day Dec 12 entries
+            let acc = try BankingService.createBankAccount(
+                bankName: "SBI",
+                nickname: "Shopping",
+                openingBalance: Decimal.zero,
+                openingBalanceDate: dDec06,
+                in: ctx
+            )
+            _ = try BankingService.recordBankTransaction(account: acc, type: .adjustment, amount: Decimal(5_000), date: dNov30, description: "Prior balance", in: ctx)
+            _ = try BankingService.recordBankTransaction(account: acc, type: .upiTransfer, amount: Decimal(20_000), date: dDec12Midnight, description: "UPI spend", in: ctx)
+            _ = try BankingService.recordBankTransaction(account: acc, type: .bankTransferIn, amount: Decimal(25_000), date: dDec12Morning, description: "Transfer in", in: ctx)
+
+            let history = BankingCalculator.balanceHistory(for: acc, calendar: cal)
+            let strictlyIncreasing = zip(history, history.dropFirst()).allSatisfy { $0.date < $1.date }
+            guard history.count == 2,
+                  strictlyIncreasing,
+                  history[0].balance == Decimal(5_000),
+                  history[1].balance == Decimal(10_000) else {
+                return TestReport(name: "Balance History Monotonic Daily Series", passed: false, message: "Expected 2 daily points (5000, 10000), got \(history)")
+            }
+            return TestReport(name: "Balance History Monotonic Daily Series", passed: true, message: "Backdated & same-day transactions aggregate into strictly monotonic daily closing balances.")
+        } catch {
+            return TestReport(name: "Balance History Monotonic Daily Series", passed: false, message: error.localizedDescription)
         }
     }
 }

@@ -372,7 +372,12 @@ struct EditBankTransactionSheet: View {
                     if let cpId = transaction.counterpartyAccountId {
                         selectedCounterpartyAccount = otherAccounts.first { $0.id == cpId }
                     } else {
-                        selectedCounterpartyAccount = otherAccounts.first
+                        selectedCounterpartyAccount = BankStatementImportEngine.inferCounterpartyAccount(
+                            description: transaction.txDescription,
+                            notes: transaction.notes,
+                            currentAccountId: transaction.account?.id,
+                            otherAccounts: otherAccounts
+                        ) ?? otherAccounts.first
                     }
                 }
                 var expDesc: FetchDescriptor<ExpenseEntry>
@@ -399,7 +404,15 @@ struct EditBankTransactionSheet: View {
                     entrySide = isTransferOut ? .debit : .credit
                     linkAsExpense = false
                     if selectedCounterpartyAccount == nil {
-                        selectedCounterpartyAccount = otherAccounts.first
+                        selectedCounterpartyAccount = BankStatementImportEngine.inferCounterpartyAccount(
+                            description: descriptionText,
+                            notes: notes,
+                            currentAccountId: transaction.account?.id,
+                            otherAccounts: otherAccounts
+                        ) ?? otherAccounts.first
+                    }
+                    if transaction.transferGroupId == nil && selectedExistingPeerToLink == nil {
+                        selectedExistingPeerToLink = matchingUnlinkedPeers.first
                     }
                 } else {
                     selectedExistingPeerToLink = nil
@@ -416,10 +429,10 @@ struct EditBankTransactionSheet: View {
                 guard isTransferMode else { return }
                 txType = out ? .bankTransferOut : .bankTransferIn
                 entrySide = out ? .debit : .credit
-                selectedExistingPeerToLink = nil
+                selectedExistingPeerToLink = transaction.transferGroupId == nil ? matchingUnlinkedPeers.first : nil
             }
             .onChange(of: selectedCounterpartyAccount?.id) { _, _ in
-                selectedExistingPeerToLink = nil
+                selectedExistingPeerToLink = (isTransferMode && transaction.transferGroupId == nil) ? matchingUnlinkedPeers.first : nil
             }
             .onChange(of: txType) { oldVal, newVal in
                 guard !isTypeLocked else { return }

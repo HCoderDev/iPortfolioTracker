@@ -833,6 +833,75 @@ final class BankingService {
                 return a.createdAt > b.createdAt
             }
     }
+
+    /// Finds unlinked debit transactions on `account` around `date` (±`toleranceDays`) matching `amount` (±₹0.50)
+    /// that may already represent the bank outflow for a newly created Fixed/Recurring Deposit.
+    static func matchingUnlinkedFDCreationDebits(
+        forAccount account: BankAccount,
+        amount: Decimal,
+        aroundDate date: Date,
+        toleranceDays: Int = 5
+    ) -> [BankTransaction] {
+        guard amount > .zero else { return [] }
+        let tolerance = Decimal(string: "0.50")!
+        let calendar = Calendar.current
+        let fdKeywords = ["fixed deposit", "term deposit", "td initial", "td payin", "fd creation", "open fd", "recurring deposit"]
+
+        return account.transactions
+            .filter { tx in
+                guard tx.entrySide == .debit else { return false }
+                guard tx.linkedFDId == nil else { return false }
+                guard tx.transactionType != .openingBalance && tx.transactionType != .fdClosure else { return false }
+                guard abs(tx.amount - amount) <= tolerance else { return false }
+                let diff = abs(calendar.dateComponents([.day], from: tx.transactionDate, to: date).day ?? 999)
+                guard diff <= toleranceDays else { return false }
+
+                let text = "\(tx.txDescription) \(tx.notes ?? "")".lowercased()
+                let hasKeyword = tx.transactionType == .fdCreation || fdKeywords.contains { text.contains($0) }
+                return hasKeyword || tx.transactionType == .investmentOutflow
+            }
+            .sorted { a, b in
+                let aText = "\(a.txDescription) \(a.notes ?? "")".lowercased()
+                let bText = "\(b.txDescription) \(b.notes ?? "")".lowercased()
+                let aKey = fdKeywords.contains { aText.contains($0) }
+                let bKey = fdKeywords.contains { bText.contains($0) }
+                if aKey != bKey { return aKey }
+                return abs(a.transactionDate.timeIntervalSince(date)) < abs(b.transactionDate.timeIntervalSince(date))
+            }
+    }
+
+    /// Removes the auto-generated `FD Creation` bank debit linked to `fd` (for instance, when the bank outflow
+    /// was already imported from a bank statement) without deleting the Fixed Deposit itself.
+    @discardableResult
+    static func removeFDCreationBankDebit(
+        for fd: FixedDeposit,
+        in context: ModelContext
+    ) throws -> Int {
+        guard let account = fd.bankAccount else {
+            fd.deductFromBankBalance = false
+            fd.updatedAt = Date()
+            try context.save()
+            return 0
+        }
+
+        let targetFDID = fd.id
+        let expectedKey = "fd-create-\(targetFDID.uuidString)"
+        let matchingTxs = account.transactions.filter { tx in
+            tx.transactionType == .fdCreation &&
+            (tx.linkedFDId == targetFDID || tx.idempotencyKey == expectedKey)
+        }
+
+        for tx in matchingTxs {
+            account.transactions.removeAll { $0.id == tx.id }
+            context.delete(tx)
+        }
+
+        fd.deductFromBankBalance = false
+        fd.updatedAt = Date()
+        account.updatedAt = Date()
+        try context.save()
+        return matchingTxs.count
+    }
     
     // MARK: - Fixed Deposit Creation & Periodic Payouts
     

@@ -259,10 +259,21 @@ struct CreateFixedDepositSheet: View {
     @State private var nominee = ""
     @State private var notes = ""
     @State private var deductFromBankBalance = true
+    @State private var userToggledDeduct = false
     @State private var errorMessage: String?
-    
+
     private var activeAccounts: [BankAccount] {
         allAccounts.filter { $0.status != .archived }
+    }
+
+    private var matchingExistingBankDebits: [BankTransaction] {
+        guard let account = selectedAccount else { return [] }
+        let targetAmount = (depositKind == .recurringDeposit) ? parsedMonthlyInstallment : parsedPrincipal
+        return BankingService.matchingUnlinkedFDCreationDebits(
+            forAccount: account,
+            amount: targetAmount,
+            aroundDate: bookingDate
+        )
     }
     
     private var resolvedMaturityDate: Date {
@@ -437,8 +448,39 @@ struct CreateFixedDepositSheet: View {
                     TextField("Bank-Confirmed Maturity Amount (Optional, ₹)", text: $bankConfirmedMaturityStr)
                         .keyboardType(.decimalPad)
                     
-                    Toggle(depositKind == .recurringDeposit ? "Debit 1st Installment from Linked Bank Balance" : "Debit Principal from Linked Bank Balance", isOn: $deductFromBankBalance)
-                        .tint(AppTheme.accent)
+                    Toggle(
+                        depositKind == .recurringDeposit ? "Debit 1st Installment from Linked Bank Balance" : "Debit Principal from Linked Bank Balance",
+                        isOn: Binding(
+                            get: { deductFromBankBalance },
+                            set: { newValue in
+                                userToggledDeduct = true
+                                deductFromBankBalance = newValue
+                            }
+                        )
+                    )
+                    .tint(AppTheme.accent)
+
+                    if let existingMatch = matchingExistingBankDebits.first {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: deductFromBankBalance ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .foregroundStyle(deductFromBankBalance ? AppTheme.warning : AppTheme.profit)
+                                .font(.caption)
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(deductFromBankBalance
+                                     ? "Possible Double Deduction Detected"
+                                     : "Already Recorded in Bank Statement")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(deductFromBankBalance ? AppTheme.warning : AppTheme.profit)
+                                Text("Matched \(existingMatch.transactionDate.formatted(date: .abbreviated, time: .omitted)) · \(existingMatch.txDescription) (\(existingMatch.amount.formattedINR())). \(deductFromBankBalance ? "Keeping this toggle ON will deduct \(existingMatch.amount.formattedINR()) a second time." : "Bank balance deduction is turned OFF so the balance is not deducted twice.")")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(8)
+                        .background((deductFromBankBalance ? AppTheme.warning : AppTheme.profit).opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
                 }
                 
                 Section("Nominee & Notes") {
@@ -467,6 +509,29 @@ struct CreateFixedDepositSheet: View {
                     selectedAccount = preselectedAccount ?? activeAccounts.first
                 }
                 manualMaturityDate = resolvedMaturityDate
+                if !userToggledDeduct && !matchingExistingBankDebits.isEmpty {
+                    deductFromBankBalance = false
+                }
+            }
+            .onChange(of: selectedAccount?.id) { _, _ in
+                if !userToggledDeduct {
+                    deductFromBankBalance = matchingExistingBankDebits.isEmpty
+                }
+            }
+            .onChange(of: principalStr) { _, _ in
+                if !userToggledDeduct {
+                    deductFromBankBalance = matchingExistingBankDebits.isEmpty
+                }
+            }
+            .onChange(of: monthlyInstallmentStr) { _, _ in
+                if !userToggledDeduct {
+                    deductFromBankBalance = matchingExistingBankDebits.isEmpty
+                }
+            }
+            .onChange(of: bookingDate) { _, _ in
+                if !userToggledDeduct {
+                    deductFromBankBalance = matchingExistingBankDebits.isEmpty
+                }
             }
             .onChange(of: interestType) { _, newType in
                 if newType == .cumulative {

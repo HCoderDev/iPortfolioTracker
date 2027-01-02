@@ -141,7 +141,7 @@ enum BankingCalculator {
         return balance.rounded(scale: 2)
     }
     
-    static func balanceHistory(for account: BankAccount) -> [(date: Date, balance: Decimal)] {
+    static func balanceHistory(for account: BankAccount, calendar: Calendar = .current) -> [(date: Date, balance: Decimal)] {
         let sorted = account.transactions.sorted {
             if $0.transactionDate == $1.transactionDate {
                 return $0.createdAt < $1.createdAt
@@ -149,14 +149,25 @@ enum BankingCalculator {
             return $0.transactionDate < $1.transactionDate
         }
         let hasOpeningTx = sorted.contains { $0.transactionType == .openingBalance }
-        var running = hasOpeningTx ? Decimal.zero : account.openingBalance
-        var points: [(date: Date, balance: Decimal)] = []
-        if !hasOpeningTx {
-            points.append((date: account.openingBalanceDate, balance: running.rounded(scale: 2)))
+
+        var dailyNetDeltas: [Date: Decimal] = [:]
+        if !hasOpeningTx && (account.openingBalance != .zero || sorted.isEmpty) {
+            let openDay = calendar.startOfDay(for: account.openingBalanceDate)
+            dailyNetDeltas[openDay, default: .zero] += account.openingBalance
         }
+
         for tx in sorted {
-            running += tx.signedAmount
-            points.append((date: tx.transactionDate, balance: running.rounded(scale: 2)))
+            let day = calendar.startOfDay(for: tx.transactionDate)
+            dailyNetDeltas[day, default: .zero] += tx.signedAmount
+        }
+
+        let orderedDays = dailyNetDeltas.keys.sorted()
+        var running = Decimal.zero
+        var points: [(date: Date, balance: Decimal)] = []
+        points.reserveCapacity(orderedDays.count)
+        for day in orderedDays {
+            running += dailyNetDeltas[day] ?? .zero
+            points.append((date: day, balance: running.rounded(scale: 2)))
         }
         return points
     }

@@ -17,7 +17,27 @@ struct FixedDepositDetailView: View {
     @State private var showEditConfirmedMaturity = false
     @State private var confirmedMaturityInput = ""
     @State private var showManualPayoutSheet = false
+    @State private var showRemoveDuplicateDebitConfirm = false
     @State private var alertMessage: String?
+
+    private var linkedFDCreationTransactions: [BankTransaction] {
+        guard let account = fixedDeposit.bankAccount else { return [] }
+        let targetID = fixedDeposit.id
+        let key = "fd-create-\(targetID.uuidString)"
+        return account.transactions.filter {
+            $0.transactionType == .fdCreation &&
+            ($0.linkedFDId == targetID || $0.idempotencyKey == key)
+        }
+    }
+
+    private var matchingStatementDebits: [BankTransaction] {
+        guard let account = fixedDeposit.bankAccount else { return [] }
+        return BankingService.matchingUnlinkedFDCreationDebits(
+            forAccount: account,
+            amount: fixedDeposit.principalAmount,
+            aroundDate: fixedDeposit.bookingDate
+        )
+    }
     
     private var renewalChain: [FixedDeposit] {
         BankingService.renewalChain(for: fixedDeposit, in: allFDs)
@@ -115,6 +135,35 @@ struct FixedDepositDetailView: View {
                 .padding(18)
                 .background(RoundedRectangle(cornerRadius: 18).fill(AppTheme.heroGradient))
                 
+                // Duplicate Bank Deduction Warning (when both statement debit & FD Creation debit exist)
+                if !linkedFDCreationTransactions.isEmpty && !matchingStatementDebits.isEmpty,
+                   let dupMatch = matchingStatementDebits.first {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Duplicate Bank Balance Deduction Detected", systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(AppTheme.warning)
+                        Text("Your linked bank account already has an unlinked debit matching this deposit (\(dupMatch.transactionDate.formatted(date: .abbreviated, time: .omitted)) · \(dupMatch.txDescription) · \(dupMatch.amount.formattedINR())), in addition to the auto-created FD Creation debit.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button(role: .destructive) {
+                            showRemoveDuplicateDebitConfirm = true
+                        } label: {
+                            Label("Remove Duplicate FD Creation Debit (+\(dupMatch.amount.formattedINR()))", systemImage: "arrow.uturn.backward.circle.fill")
+                                .font(.caption.weight(.bold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(AppTheme.warning)
+                    }
+                    .padding(14)
+                    .background(AppTheme.warning.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .stroke(AppTheme.warning.opacity(0.35), lineWidth: 1)
+                    )
+                }
+
                 // Action Buttons when FD is Open
                 if fixedDeposit.status.isOpen {
                     VStack(spacing: 10) {
@@ -213,6 +262,21 @@ struct FixedDepositDetailView: View {
                     }
                     if let actual = fixedDeposit.actualMaturityAmount {
                         infoRow("Actual Maturity Amount", actual.formattedINR(), valueColor: AppTheme.profit)
+                    }
+                    if !linkedFDCreationTransactions.isEmpty {
+                        HStack {
+                            Text("Bank Creation Debit")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Remove Auto-Debit") {
+                                showRemoveDuplicateDebitConfirm = true
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(AppTheme.loss)
+                        }
+                    } else {
+                        infoRow("Bank Creation Debit", "Not deducted on FD creation (statement-backed)")
                     }
                     if let nominee = fixedDeposit.nominee, !nominee.isEmpty {
                         infoRow("Nominee", nominee)
@@ -379,6 +443,18 @@ struct FixedDepositDetailView: View {
         } message: {
             Text(alertMessage ?? "")
         }
+        .confirmationDialog(
+            "Remove Auto-Created FD Bank Debit?",
+            isPresented: $showRemoveDuplicateDebitConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Remove FD Creation Debit", role: .destructive) {
+                removeDuplicateFDCreationDebit()
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("This deletes the auto-generated 'FD Creation' debit entry from \(fixedDeposit.bankAccount?.displayTitle ?? "the bank account") and recalculates the bank balance without deleting this Fixed Deposit.")
+        }
     }
     
     private func infoRow(_ label: String, _ value: String, valueColor: Color = .primary) -> some View {
@@ -421,6 +497,19 @@ struct FixedDepositDetailView: View {
                 in: modelContext
             )
             alertMessage = "Recorded RD installment #\((fixedDeposit.installmentsPaidCount ?? 1)) (\((fixedDeposit.monthlyInstallment ?? 0).formattedINR()))."
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    private func removeDuplicateFDCreationDebit() {
+        do {
+            let removed = try BankingService.removeFDCreationBankDebit(for: fixedDeposit, in: modelContext)
+            if removed > 0 {
+                alertMessage = "Removed \(removed) FD Creation debit entry. Linked bank balance has been recalculated."
+            } else {
+                alertMessage = "No auto-generated FD Creation debit was found on the linked bank account."
+            }
         } catch {
             alertMessage = error.localizedDescription
         }
